@@ -84,9 +84,10 @@ p { margin: 0; }
 .pill.bad { background: var(--bad); }
 .pill.hold { background: transparent; color: var(--hold); border-color: var(--hold); }
 .summary { color: var(--second); }
-/* A fact of the summary (app.js facts()): on one line unless it is wider
-   than the line. */
-.fact { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+/* A fact of the summary (app.js facts()), or a name with a hyphen in the
+   step line (app.js words()): on one line unless it is wider than the
+   line. */
+.fact, .word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .message { border-left: 2px solid var(--line); padding: 0 0 0 8px; margin: 8px 0 0; color: var(--second); overflow-wrap: anywhere; }
 .message.bad { border-left-color: var(--bad); color: var(--fg); }
 
