@@ -280,9 +280,6 @@ fn answer(state: &str) -> Option<DataAnswer> {
         taken_at: Some(TAKEN_AT),
         is_final: answered,
         rollout: Some(rollout_view(&rollout, IMAGE, &runs, &sets)),
-        dashboard_url: Some(
-            "https://rollouts.example.com/rollouts/rollout/payments/payments-api".into(),
-        ),
         error: None,
     })
 }

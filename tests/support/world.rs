@@ -26,7 +26,6 @@ pub const IMAGE: &str = "ghcr.io/acme/payments-api:9f3c2e1";
 pub const RUN: &str = "run-482";
 pub const STEP: &str = "canary";
 pub const ATTEMPT: &str = "attempt-1";
-pub const DASHBOARD: &str = "https://rollouts.example.com";
 
 pub struct World {
     pub kube: FakeKube,
@@ -60,7 +59,7 @@ impl World {
             .with_namespaces(namespaces.clone())
             .with_clock(Arc::new(move || start + *clock_elapsed.lock().unwrap()));
         let snapshots = Snapshots::in_memory();
-        let ui = UiState::new(broker.clone(), snapshots.clone(), Some(DASHBOARD.into()))
+        let ui = UiState::new(broker.clone(), snapshots.clone())
             .with_namespaces(namespaces);
         Self {
             kube,
