@@ -1,7 +1,8 @@
 //! `manifest.json` is what an org admin installs this plugin with: it must
 //! parse as core's `PluginManifest` and pass its checks, declare the
 //! `wait-rollout` gate with the inputs the plugin reads and the output it
-//! sends, and contribute its page below that gate's step.
+//! sends, contribute its page below that gate's step, and declare the link
+//! slot the page's "Open in Argo Rollouts" opens.
 
 use scarab_plugin::{PluginCapability, PluginManifest, UiExtensionPoint};
 use scarab_plugin_argo_rollouts::gate::WAIT_ROLLOUT;
@@ -28,10 +29,19 @@ fn the_manifest_is_a_valid_plugin_manifest() {
         .map(|o| o.name.as_str())
         .collect();
     assert_eq!(outputs, ["revision"]);
-    assert_eq!(
-        manifest.config_keys,
-        ["ROLLOUTS_DASHBOARD_URL", "ALLOWED_NAMESPACES"]
-    );
+    assert_eq!(manifest.config_keys, ["ALLOWED_NAMESPACES"]);
+}
+
+#[test]
+fn the_manifest_declares_the_dashboard_link_the_page_opens() {
+    // Read as JSON. Its only connection is the cluster's API server, so the
+    // admin's bind form starts empty. That the page names this slot is
+    // checked by `ui/links.test.mjs` (`node --test`).
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../manifest.json")).unwrap();
+    let links = manifest["links"].as_object().expect("a links map");
+    assert_eq!(links.keys().collect::<Vec<_>>(), ["dashboard"]);
+    assert!(links["dashboard"].get("prefill_from_connection").is_none());
 }
 
 #[test]

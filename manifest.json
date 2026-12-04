@@ -43,7 +43,6 @@
     }
   ],
   "config_keys": [
-    "ROLLOUTS_DASHBOARD_URL",
     "ALLOWED_NAMESPACES"
   ],
   "gates": {
@@ -84,5 +83,10 @@
       "entry": "step.html",
       "height": 300
     }
-  ]
+  ],
+  "links": {
+    "dashboard": {
+      "description": "The Argo Rollouts dashboard, for the Open in Argo Rollouts link"
+    }
+  }
 }

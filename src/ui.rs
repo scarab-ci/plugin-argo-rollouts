@@ -2,11 +2,11 @@
 //! point `step_panel`), served on the endpoint port. Core forwards two
 //! kinds of request here:
 //!
-//! - **static files**, `/ui/step.html`, `/ui/app.js`, `/ui/style.css` and
-//!   the fonts under `/ui/fonts/` ([`FONTS`]): the same for every viewer
-//!   and Run, with no context, each with an
-//!   `ETag` (a matching `If-None-Match` is 304). Anyone who knows the
-//!   installation id can read them, so they hold no secret and no data;
+//! - **static files**, `/ui/step.html`, `/ui/app.js`, `/ui/links.js`,
+//!   `/ui/style.css` and the fonts under `/ui/fonts/` ([`FONTS`]): the same
+//!   for every viewer and Run, with no context, each with an `ETag` (a
+//!   matching `If-None-Match` is 304). Anyone who knows the installation
+//!   id can read them, so they hold no secret and no data;
 //! - **data**, `/ui/api/data`: core checks the viewer's frame token and
 //!   strips it, then adds the `x-scarab-frame-context` header: base64url
 //!   JSON naming the Run, the step, the attempt and the gate's state and
@@ -37,7 +37,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::broker::{encode_component, Broker, BrokerError};
+use crate::broker::{Broker, BrokerError};
 use crate::config::Namespaces;
 use crate::gate::{read_inputs, Inputs};
 use crate::kube::{read_analysis_runs, read_replica_sets, read_rollout};
@@ -57,6 +57,7 @@ pub const STEP_PANEL: &str = "step_panel";
 
 const STEP_HTML: &str = include_str!("../ui/step.html");
 const APP_JS: &str = include_str!("../ui/app.js");
+const LINKS_JS: &str = include_str!("../ui/links.js");
 const STYLE_CSS: &str = include_str!("../ui/style.css");
 
 /// The fonts of Scarab's text styles, served under `/ui/fonts/`: a frame
@@ -152,8 +153,6 @@ pub struct DataAnswer {
     #[serde(rename = "final")]
     pub is_final: bool,
     pub rollout: Option<RolloutView>,
-    /// The Argo Rollouts dashboard page of this Rollout, when configured.
-    pub dashboard_url: Option<String>,
     /// Why `rollout` is not current (a read failed), or why there is none.
     pub error: Option<String>,
 }
@@ -206,17 +205,15 @@ impl Drop for LiveHold<'_> {
 pub struct UiState {
     broker: Broker,
     snapshots: Snapshots,
-    dashboard_url: Option<String>,
     namespaces: Namespaces,
     live: LiveCache,
 }
 
 impl UiState {
-    pub fn new(broker: Broker, snapshots: Snapshots, dashboard_url: Option<String>) -> Self {
+    pub fn new(broker: Broker, snapshots: Snapshots) -> Self {
         Self {
             broker,
             snapshots,
-            dashboard_url,
             namespaces: Namespaces::any(),
             live: Arc::default(),
         }
@@ -280,16 +277,6 @@ impl UiState {
             .map_err(|e| viewer_error(&format!("cannot read the ReplicaSets of `{name}`"), &e))?;
         Ok(rollout_view(&rollout, &inputs.image, &runs, &sets))
     }
-
-    fn dashboard_link(&self, inputs: &Inputs) -> Option<String> {
-        self.dashboard_url.as_ref().map(|base| {
-            format!(
-                "{base}/rollouts/rollout/{}/{}",
-                encode_component(&inputs.namespace),
-                encode_component(&inputs.rollout)
-            )
-        })
-    }
 }
 
 /// What a viewer is told of a failed read (`what` failed, and the HTTP
@@ -310,6 +297,7 @@ pub fn router(state: UiState) -> Router {
     Router::new()
         .route("/ui/step.html", get(step_html))
         .route("/ui/app.js", get(app_js))
+        .route("/ui/links.js", get(links_js))
         .route("/ui/style.css", get(style_css))
         .route("/ui/fonts/{name}", get(font_file))
         .route("/ui/api/data", get(data))
@@ -358,6 +346,14 @@ async fn app_js(headers: HeaderMap) -> Response {
         &headers,
         "text/javascript; charset=utf-8",
         APP_JS.as_bytes(),
+    )
+}
+
+async fn links_js(headers: HeaderMap) -> Response {
+    file(
+        &headers,
+        "text/javascript; charset=utf-8",
+        LINKS_JS.as_bytes(),
     )
 }
 
@@ -414,7 +410,6 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
         state: gate.state.clone(),
         resolved_at: gate.resolved_at,
     };
-    let dashboard_url = state.dashboard_link(&inputs);
     let answer = if gate.state == "open" {
         match state.live_view(&inputs).await {
             Ok(view) => {
@@ -438,7 +433,6 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
                     taken_at: Some(taken_at),
                     is_final: false,
                     rollout: Some(view),
-                    dashboard_url,
                     error: None,
                 }
             }
@@ -451,7 +445,6 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
                     taken_at: last.as_ref().map(|s| s.taken_at),
                     is_final: false,
                     rollout: last.map(|s| s.view),
-                    dashboard_url,
                     error: Some(e),
                 }
             }
@@ -464,7 +457,6 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
                 taken_at: Some(s.taken_at),
                 is_final: s.is_final,
                 rollout: Some(s.view),
-                dashboard_url,
                 error: None,
             },
             None => DataAnswer {
@@ -473,7 +465,6 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
                 taken_at: None,
                 is_final: false,
                 rollout: None,
-                dashboard_url,
                 error: Some(
                     "The plugin kept no view of this Rollout from while the gate was open.".into(),
                 ),

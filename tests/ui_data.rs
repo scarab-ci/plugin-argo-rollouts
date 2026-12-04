@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use scarab_plugin_argo_rollouts::config::Namespaces;
-use scarab_plugin_argo_rollouts::ui::{router, UiState};
+use scarab_plugin_argo_rollouts::ui::router;
 use support::fake_broker::Upstream;
 use support::fake_kube::{fixture, set};
 use support::world::*;
@@ -42,6 +42,7 @@ async fn the_static_files_are_served_with_their_types_and_load_nothing_from_else
     for (path, ty) in [
         ("/ui/step.html", "text/html; charset=utf-8"),
         ("/ui/app.js", "text/javascript; charset=utf-8"),
+        ("/ui/links.js", "text/javascript; charset=utf-8"),
         ("/ui/style.css", "text/css; charset=utf-8"),
     ] {
         let (status, content_type, body) = get(&w, path).await;
@@ -60,7 +61,8 @@ async fn the_static_files_are_served_with_their_types_and_load_nothing_from_else
     let (_, _, html) = get(&w, "/ui/step.html").await;
     // Scripts only by `src`, relative to the frame's own base; no handler
     // attributes; no `/ui/` path (the frame is served under core's path).
-    assert_eq!(html.matches("<script").count(), 1);
+    assert_eq!(html.matches("<script").count(), 2);
+    assert!(html.contains(r#"<script src="links.js" defer></script>"#));
     assert!(html.contains(r#"<script src="app.js" defer></script>"#));
     assert!(html.contains(r#"href="style.css""#));
     assert!(!html.contains(" on"), "no inline event handlers");
@@ -141,11 +143,12 @@ async fn data_while_the_gate_is_open_is_the_rollout_read_now() {
         body["gate"],
         json!({ "state": "open", "resolved_at": null })
     );
-    assert_eq!(
-        body["dashboard_url"],
-        format!("{DASHBOARD}/rollouts/rollout/{NS}/{NAME}")
-    );
     let r = &body["rollout"];
+    // The page builds its "Open in Argo Rollouts" path from these; the
+    // address it goes under is the admin's, and never in the body.
+    assert_eq!(r["namespace"], NS);
+    assert_eq!(r["name"], NAME);
+    assert!(body.get("dashboard_url").is_none(), "{body}");
     assert_eq!(r["strategy"], "canary");
     assert_eq!(r["phase"], "Progressing");
     assert_eq!(r["template_has_image"], true);
@@ -367,32 +370,6 @@ async fn a_failed_read_tells_the_viewer_its_status_not_the_upstream_body() {
         format!("cannot read Rollout `{NS}/{NAME}`: the broker answered 403")
     );
     assert!(!body.to_string().contains("upstream 403"), "{body}");
-}
-
-#[tokio::test]
-async fn without_a_dashboard_url_there_is_no_link() {
-    let w = World::new().await;
-    w.kube.put_rollout(canary());
-    let ui = UiState::new(w.broker.clone(), w.snapshots.clone(), None);
-    let resp = router(ui)
-        .oneshot(
-            Request::get("/ui/api/data")
-                .header(
-                    scarab_plugin_argo_rollouts::ui::FRAME_CONTEXT_HEADER,
-                    encode(&context("open")),
-                )
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
-        .await
-        .unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["dashboard_url"], Value::Null);
-    assert!(body["rollout"].is_object());
 }
 
 #[tokio::test]

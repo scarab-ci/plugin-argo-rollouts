@@ -177,13 +177,14 @@ An org admin installs it like any other plugin:
    namespaces (`payments,checkout`). Unset, the plugin reads in any
    namespace the token can read. A value that names no namespace (`,`, or
    the key set to an empty value) stops the plugin at start.
-5. Optionally set `ROLLOUTS_DASHBOARD_URL` to your Argo Rollouts dashboard
-   (`https://rollouts.example.com`). The page shows an "Open in Argo
+5. Optionally, on the plugin's page in Scarab, set the URL of the
+   `dashboard` link to your Argo Rollouts dashboard
+   (`https://rollouts.example.com`). The step page shows an "Open in Argo
    Rollouts" button only when it is set, and the button asks Scarab to open
-   `<url>/rollouts/rollout/<namespace>/<name>`. Scarab opens a link only to
-   the origin of one of the installation's connections, here the API
-   server's, so the button works only when the dashboard is served from that
-   origin. Scarab does not yet let an admin bind a separate link address.
+   `<url>/rollouts/rollout/<namespace>/<name>`. It takes the namespace and
+   name from its read of the Rollout, so with no read to show (for example
+   an ended gate with no kept view) there is no button; nor is there when
+   the namespace or name is `.` or `..`. The plugin never sees the address.
 6. Optionally give the installation a volume (mounted at `/data`) to keep
    snapshots across restarts.
 
@@ -263,11 +264,15 @@ it is asked for, and the connection stops working when the token expires.
 cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
 node --check ui/app.js
+node --check ui/links.js
+node --test ui/links.test.mjs
 docker build -t plugin-argo-rollouts .
 ```
 
 The tests run the plugin against a fake broker and a fake Kubernetes API,
-both in process: no cluster and no network calls. The `scarab-plugin`
+both in process: no cluster and no network calls. `ui/links.js` holds the
+page's "Open in Argo Rollouts" rule (whether the button shows, and its
+path); `node --test` runs its tests, with no browser. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
 uses) points at Scarab's `feat/framed-plugin-ui` branch (Cargo.lock pins
 the commit) until a Scarab release has the manifest's `ui` field; then it is
@@ -294,9 +299,9 @@ message `{type, v: 1, …}`:
 | Message | From | What it does |
 |---|---|---|
 | `scarab:ready` | frame | asks for the context |
-| `scarab:context` | Run page | the theme, the step's gate state and the frame token |
+| `scarab:context` | Run page | the theme, the step's gate state, the frame token, and `links`: the names of the links an admin has set |
 | `scarab:resize` | frame | the page's height |
-| `scarab:open-link` | frame | asks the Run page to open the dashboard link |
+| `scarab:open-link` | frame | `{link: "dashboard", path: "/rollouts/rollout/<namespace>/<name>"}`: asks the Run page to open the path under the `dashboard` link's address |
 | `scarab:token-refused` | frame | `api/data` answered 401; sent at most once in 10 s, and the frame waits for the next `scarab:context` |
 
 The gate states the page reads are `open`, `passed`, `failed`, `expired` and
