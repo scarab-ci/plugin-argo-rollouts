@@ -140,11 +140,13 @@
         state.unreachable = true;
         renderNotice();
       }
-    }).then(function () {
+    }).then(done, done);
+    // Runs however the call and the render ended, so polling never stalls.
+    function done() {
       state.busy = false;
       if (state.again) { state.again = false; load(); return; }
       schedule();
-    });
+    }
   }
 
   // ------------------------------------------------------------ helpers
