@@ -60,7 +60,8 @@ sha2 = { version = "0.10" }
 # matcher core's broker uses, so the fake applies `manifest.json` as core
 # does. Test-only: none of it is linked into the plugin binary.
 #
-# A path dependency on a scarab checkout until a scarab release carries the
-# manifest's `ui` field; then a `git` + `tag` dependency, as plugin-argocd has.
-scarab-plugin = { path = "../framed/crates/scarab-plugin" }
+# Core's framed-UI branch until a scarab release carries the manifest's `ui`
+# field (Cargo.lock pins its commit); then a `git` + `tag` dependency, as
+# plugin-argocd has.
+scarab-plugin = { git = "https://github.com/thulasi-ram/scarab-ci", branch = "feat/framed-plugin-ui" }
 tower = { version = "0.5", features = ["util"] }
