@@ -522,7 +522,7 @@
     function slot(title, hash, rev, live) {
       var s = el('div', 'slot' + (live ? ' live' : ''));
       s.appendChild(el('b', null, title));
-      s.appendChild(document.createTextNode(rev ? '\u00a0· revision\u00a0' + rev : ''));
+      s.appendChild(document.createTextNode(rev ? '\u00a0·\u00a0revision\u00a0' + rev : ''));
       var images = (r.revisions || []).filter(function (v) { return v.pod_template_hash === hash; })[0];
       s.appendChild(images ? imageRefs('div', 'mono', images.images || [], hash || 'none') : el('div', 'mono', hash || 'none'));
       return s;
