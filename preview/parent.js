@@ -30,10 +30,16 @@
       '--badge-ink': '#0d0d0d', '--warn': '#ac885b'
     }
   };
+  // The same states as STATES in examples/preview.rs, with the gate state
+  // each is shown at.
   var STATES = {
     waiting: 'open', progressing: 'open', paused: 'open', 'blue-green': 'open',
-    aborted: 'failed', healthy: 'passed'
+    degraded: 'open', aborted: 'failed', healthy: 'passed',
+    expired: 'expired', cancelled: 'cancelled'
   };
+  // The Run's and the step's status for each gate state.
+  var RUN_STATUS = { open: 'running', passed: 'succeeded', failed: 'failed', expired: 'failed', cancelled: 'cancelled' };
+  var STEP_STATUS = { open: 'waiting', passed: 'passed', failed: 'failed', expired: 'failed', cancelled: 'cancelled' };
 
   var q = new URLSearchParams(location.search);
   var state = STATES[q.get('state')] ? q.get('state') : 'progressing';
@@ -66,8 +72,8 @@
       type: 'scarab:context', v: 1,
       context: {
         point: 'step_panel',
-        run: { id: 'run-482', status: STATES[state] === 'open' ? 'running' : STATES[state] === 'passed' ? 'succeeded' : 'failed' },
-        step: { id: 'canary', status: STATES[state] === 'open' ? 'waiting' : STATES[state], gate_state: STATES[state] },
+        run: { id: 'run-482', status: RUN_STATUS[STATES[state]] },
+        step: { id: 'canary', status: STEP_STATUS[STATES[state]], gate_state: STATES[state] },
         theme: { mode: mode, palette: 'mono', tokens: tokens },
         // The preview server reads the state from the token.
         token: 'preview-' + state,
@@ -84,6 +90,12 @@
       frame.style.height = Math.max(80, Math.min(1200, Math.round(m.height))) + 'px';
     }
     if (m.type === 'scarab:open-link') console.log('open-link (the preview opens nothing):', m.url);
+    // Scarab mints a new token and sends it in a new context; the preview's
+    // tokens never run out, so it sends the same one again.
+    if (m.type === 'scarab:token-refused') {
+      console.log('token-refused: sending the context again');
+      context();
+    }
   });
   frame.addEventListener('load', context);
 })();
