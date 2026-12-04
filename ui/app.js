@@ -231,6 +231,15 @@
 
   function head(r) {
     var h = el('div', 'head');
+    // Before the merge reaches the Rollout, its state is the earlier
+    // revision's: say so rather than show that revision's phase as this one's.
+    if (!r.template_has_image) {
+      h.appendChild(el('span', 'pill hold', 'Waiting'));
+      h.appendChild(el('span', 'summary', r.revision
+        ? 'Revision ' + r.revision + ' is ' + r.phase + '.'
+        : 'The Rollout is ' + r.phase + '.'));
+      return h;
+    }
     var phase = r.aborted ? 'Aborted' : r.phase;
     var cls = r.aborted || r.phase === 'Degraded' ? 'pill bad'
       : r.phase === 'Healthy' ? 'pill ok'
@@ -367,7 +376,7 @@
     box.appendChild(slot('Active (takes traffic)', bg.active_hash, bg.active_revision, true));
     var same = !bg.preview_hash || bg.preview_hash === bg.active_hash;
     box.appendChild(same ? el('div', 'slot quiet', 'No preview revision.')
-      : slot(bg.auto_promotion ? 'Preview' : 'Preview (promoted by a person)', bg.preview_hash, bg.preview_revision, false));
+      : slot(bg.auto_promotion ? 'Preview' : 'Preview (no automatic promotion)', bg.preview_hash, bg.preview_revision, false));
     return box;
   }
 

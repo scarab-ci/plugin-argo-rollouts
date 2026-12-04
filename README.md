@@ -74,6 +74,32 @@ page says so.
 Without traffic routing, Argo Rollouts makes the split by Pod counts; the
 page then shows the step's `setWeight` and says so.
 
+## Screenshots
+
+| State | Light | Dark |
+|---|---|---|
+| Progressing: step 4 of 8, 20%, analysis running | ![progressing, light](docs/screenshots/progressing-light.png) | ![progressing, dark](docs/screenshots/progressing-dark.png) |
+| Paused until promoted | ![paused, light](docs/screenshots/paused-light.png) | ![paused, dark](docs/screenshots/paused-dark.png) |
+| Aborted by a failed analysis (gate failed) | ![aborted, light](docs/screenshots/aborted-light.png) | ![aborted, dark](docs/screenshots/aborted-dark.png) |
+| Healthy at the new revision (gate passed) | ![healthy, light](docs/screenshots/healthy-light.png) | ![healthy, dark](docs/screenshots/healthy-dark.png) |
+| Waiting for the merge to reach the Rollout | ![waiting, light](docs/screenshots/waiting-light.png) | ![waiting, dark](docs/screenshots/waiting-dark.png) |
+| Blue-green, paused before promotion | ![blue-green, light](docs/screenshots/blue-green-light.png) | ![blue-green, dark](docs/screenshots/blue-green-dark.png) |
+
+To see the page without a cluster:
+
+```sh
+cargo run --example preview        # then open http://127.0.0.1:8090/
+```
+
+`examples/preview.rs` serves `preview/index.html`, a parent page that mounts
+the frame as Scarab's Run page does (`<iframe sandbox="allow-scripts">`, the
+`scarab-frame/1` bridge, the Mono palette's theme tokens), and answers
+`api/data` with the plugin's own view of the fixtures in
+`tests/fixtures/kube/`, under the Content-Security-Policy Scarab sets on a
+frame. The URL picks the state, theme and width:
+`http://127.0.0.1:8090/?state=aborted&theme=dark&width=phone`. A port other
+than 8090 goes after the command: `cargo run --example preview -- 9000`.
+
 ## What it reads
 
 Everything goes through Scarab's broker, which holds the cluster token and

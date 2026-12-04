@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plugin-argo-rollouts: step page preview</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--carapace-black); color: var(--soft-white); font: 400 13.5px/1.5 var(--font-ui); }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--pine-deep); }
+  .bar b { font-weight: 600; margin-right: 6px; }
+  .bar label { color: var(--muted-sage); font: 500 12px/1 var(--font-mono); margin-right: 4px; }
+  .bar select { font: inherit; color: inherit; background: var(--emerald-surface); border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; }
+  .stage { padding: 16px; }
+  .stage.phone { width: 422px; }
+  .pane { background: var(--emerald-surface); border: 1px solid var(--border); border-radius: 7px; padding: 14px 16px 16px; max-width: 900px; }
+  .pane h2 { font: 600 13.5px/1.5 var(--font-ui); margin: 0; }
+  .pane .sub { color: var(--muted-sage); font: 500 12.5px/1.5 var(--font-mono); margin-bottom: 12px; }
+  /* What the Run page draws around a plugin frame: a hairline and a label. */
+  .space { border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
+  .space .label { font: 500 11.5px/1 var(--font-mono); color: var(--muted-sage); padding: 6px 8px; border-bottom: 1px solid var(--border-soft); }
+  .space iframe { display: block; width: 100%; border: 0; height: 300px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <b>Step page preview</b>
+  <span><label for="state">state</label><select id="state"></select></span>
+  <span><label for="theme">theme</label><select id="theme"><option>light</option><option>dark</option></select></span>
+  <span><label for="width">width</label><select id="width"><option>desktop</option><option>phone</option></select></span>
+</div>
+<div class="stage" id="stage">
+  <div class="pane">
+    <h2>canary</h2>
+    <div class="sub">rollouts-prod / wait-rollout · payments / payments-api</div>
+    <div class="space">
+      <div class="label">rollouts-prod · plugin</div>
+      <iframe id="frame" title="rollouts-prod" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="" src="/v1/plugin-frames/preview/step.html"></iframe>
+    </div>
+  </div>
+</div>
+<script src="/preview/parent.js"></script>
+</body>
+</html>
