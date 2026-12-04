@@ -7,8 +7,9 @@ gate's step on the Run page.
 A Step that invokes `plugin:<installation>/wait-rollout` waits until the
 Rollout runs the given image as its stable revision and Argo Rollouts reports
 it Healthy, and then passes that revision number to the Steps after it. It
-fails when Argo Rollouts aborts the update or reports the Rollout Degraded,
-with Argo's message as the reason.
+fails when Argo Rollouts aborts the update or reports the spec invalid, with
+Argo's message as the reason. A Degraded Rollout keeps the gate waiting until
+it recovers or the gate expires.
 
 ```yaml
 - id: canary
@@ -35,8 +36,15 @@ On each pass (every 15 s) the plugin reads the Rollout and decides:
 2. **Wait** until the Rollout's status describes that template
    (`status.observedGeneration` equals `metadata.generation`), so an earlier
    update's state is not read as this one's.
-3. **Fail** when `status.abort` is true or `status.phase` is `Degraded`.
-4. **Pass** when `status.phase` is `Healthy`, the stable ReplicaSet is the
+3. **Fail** when `status.abort` is true. Argo sets it when an analysis ends
+   Failed or Error, and when someone aborts the update.
+4. **Fail** when the Rollout has an `InvalidSpec` condition with status
+   `True`: Argo does not run that spec until it changes.
+5. **Wait** while `status.phase` is `Degraded` without an abort, for example
+   after `ProgressDeadlineExceeded`. Argo can recover the Rollout from this,
+   so the gate note says `Degraded` with Argo's message, and the gate's
+   `gate_expires_after` ends a wait that never recovers.
+6. **Pass** when `status.phase` is `Healthy`, the stable ReplicaSet is the
    current template's (`status.stableRS` equals `status.currentPodHash`), and
    that ReplicaSet's own pod template carries `image`. The output `revision`
    is the Rollout's `rollout.argoproj.io/revision` annotation.
@@ -45,11 +53,37 @@ While it waits, the gate note on the Run page says where the Rollout is, for
 example `step 4/8 · 20% · analysis running` or
 `blue-green · active 5d7f9c8b6f · preview 7c9e1a5b4d · paused until promoted`.
 
+Every fail reason is cut to 1024 bytes, the most Scarab takes.
+
 Images are compared as references: `nginx` and `docker.io/library/nginx:latest`
 are the same image. A tag is not resolved to a digest.
 
+Pass `image` as a tag used for one build only (a commit SHA) or as a digest.
+With a tag that moves, such as `latest` or `main`, the Rollout may already
+carry that reference from an earlier deploy, finished and Healthy, and the
+gate passes on that earlier revision. The plugin cannot tell this case from a
+Run that waits again on an image that is already deployed, which should pass,
+so it does not try.
+
+A Rollout whose selector has only `matchExpressions` is read through its
+stable ReplicaSet alone (found by the `rollouts-pod-template-hash` label), so
+the page lists only that revision.
+
 A Rollout that takes its pod template from a Deployment (`workloadRef`) fails
 the gate: the plugin reads only a Rollout's own template.
+
+## Who can read what
+
+Anyone who can write a Pipeline that invokes the gate can name any namespace
+and Rollout. The plugin then reads that Rollout, its AnalysisRuns and its
+ReplicaSets, and the Run page shows them to anyone who can read the Run: pod
+template images, analysis results and Argo's messages. Two settings limit it:
+
+- the cluster token's RBAC, which the API server enforces. Bind it only in
+  the namespaces Pipelines should deploy to (the default below);
+- `ALLOWED_NAMESPACES`, which the plugin enforces. A wait naming another
+  namespace fails with a reason saying so, and the page answers the same
+  reason, both before any read.
 
 ## The page
 
@@ -97,7 +131,9 @@ the frame as Scarab's Run page does (`<iframe sandbox="allow-scripts">`, the
 `api/data` with the plugin's own view of the fixtures in
 `tests/fixtures/kube/`, under the Content-Security-Policy Scarab sets on a
 frame. The URL picks the state, theme and width:
-`http://127.0.0.1:8090/?state=aborted&theme=dark&width=phone`. A port other
+`http://127.0.0.1:8090/?state=aborted&theme=dark&width=phone`. The states
+are `waiting`, `progressing`, `paused`, `blue-green` and `degraded` (gate
+open), `aborted` (failed), `healthy` (passed), `expired` and `cancelled`. A port other
 than 8090 goes after the command: `cargo run --example preview -- 9000`.
 
 ## What it reads
@@ -128,18 +164,26 @@ An org admin installs it like any other plugin:
 3. Bind the `kubernetes` connection slot to the target cluster's API server
    URL with a bearer token of the ServiceAccount below, and the cluster's CA
    certificate.
-4. Optionally set `ROLLOUTS_DASHBOARD_URL` to your Argo Rollouts dashboard
-   (`https://rollouts.example.com`). The page then links each Rollout at
+4. Optionally set `ALLOWED_NAMESPACES` to a comma-separated list of
+   namespaces (`payments,checkout`). Unset, the plugin reads in any
+   namespace the token can read. A value that names no namespace (`,`)
+   stops the plugin at start.
+5. Optionally set `ROLLOUTS_DASHBOARD_URL` to your Argo Rollouts dashboard
+   (`https://rollouts.example.com`). The page shows an "Open in Argo
+   Rollouts" button only when it is set, and the button asks Scarab to open
    `<url>/rollouts/rollout/<namespace>/<name>`. Scarab opens a link only to
-   the origin of one of the installation's connections, so the link opens
-   only when the dashboard is served from the API server's origin.
-5. Optionally give the installation a volume (mounted at `/data`) to keep
+   the origin of one of the installation's connections, here the API
+   server's, so the button works only when the dashboard is served from that
+   origin. Scarab does not yet let an admin bind a separate link address.
+6. Optionally give the installation a volume (mounted at `/data`) to keep
    snapshots across restarts.
 
 ### The ServiceAccount on the target cluster
 
-The token needs to read Rollouts, AnalysisRuns and ReplicaSets, nothing
-else. For every namespace:
+The token needs three reads: `get` on Rollouts, `get` and `list` on
+AnalysisRuns, and `list` on ReplicaSets. Bind them in each namespace the
+Pipelines deploy to, with a Role and a RoleBinding per namespace (here
+`payments`):
 
 ```yaml
 apiVersion: v1
@@ -149,24 +193,29 @@ metadata:
   namespace: scarab
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
   name: scarab-rollouts-reader
+  namespace: payments
 rules:
   - apiGroups: ["argoproj.io"]
-    resources: ["rollouts", "analysisruns"]
-    verbs: ["get", "list", "watch"]
+    resources: ["rollouts"]
+    verbs: ["get"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["analysisruns"]
+    verbs: ["get", "list"]
   - apiGroups: ["apps"]
     resources: ["replicasets"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
   name: scarab-rollouts-reader
+  namespace: payments
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
+  kind: Role
   name: scarab-rollouts-reader
 subjects:
   - kind: ServiceAccount
@@ -174,9 +223,10 @@ subjects:
     namespace: scarab
 ```
 
-To limit it to some namespaces, bind the ClusterRole with a RoleBinding in
-each of them instead of the ClusterRoleBinding. `GET /version` needs no
-rule: every authenticated client may read it.
+With many namespaces, write the rules once as a ClusterRole and bind it with
+a RoleBinding in each namespace. A ClusterRoleBinding gives the token every
+namespace, and with it every Pipeline author (see "Who can read what").
+`GET /version` needs no rule: every authenticated client may read it.
 
 A token for the connection, from a Secret Kubernetes keeps filled:
 
@@ -226,6 +276,20 @@ which the parent sends in `scarab:context`. The static files are readable
 by anyone who knows the installation id, so they hold no secrets; the data
 comes from `/ui/api/data`, which Scarab calls with the viewer's frame token
 and the frame context header.
+
+The frame and the Run page talk over the `scarab-frame/1` bridge, each
+message `{type, v: 1, …}`:
+
+| Message | From | What it does |
+|---|---|---|
+| `scarab:ready` | frame | asks for the context |
+| `scarab:context` | Run page | the theme, the step's gate state and the frame token |
+| `scarab:resize` | frame | the page's height |
+| `scarab:open-link` | frame | asks the Run page to open the dashboard link |
+| `scarab:token-refused` | frame | `api/data` answered 401; sent at most once in 10 s, and the frame waits for the next `scarab:context` |
+
+The gate states the page reads are `open`, `passed`, `failed`, `expired` and
+`cancelled`. It shows any other state as ended, without saying how.
 
 ## License
 

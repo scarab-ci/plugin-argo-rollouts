@@ -1,10 +1,11 @@
 # Formatting, lints and the crate's tests, on every pull request and every
-# push to main. rust-toolchain.toml pins the toolchain, so rustfmt and clippy
-# are the same here as on a laptop. The tests need no cluster and make no
-# network calls; `cargo` fetches the `scarab-plugin` git dev-dependency
-# (while Cargo.toml still names a path to a scarab checkout, this workflow
-# cannot resolve it: switch it to the scarab release tag first). `node
-# --check` reads the page's script for syntax errors.
+# push to main. rust-toolchain.toml pins the toolchain, and the job installs
+# that one, so rustfmt and clippy are the same here as on a laptop. The tests
+# need no cluster and make no network calls; `cargo` fetches the
+# `scarab-plugin` git dev-dependency (while Cargo.toml still names a path to
+# a scarab checkout, this workflow cannot resolve it: switch it to the scarab
+# release tag first). `node --check` reads the page's scripts for syntax
+# errors.
 name: ci
 
 on:
@@ -25,9 +26,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # The toolchain rust-toolchain.toml names, with rustfmt and clippy;
+      # cargo then runs it through rustup's override.
+      - name: Install the pinned toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal -c rustfmt -c clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
-      - run: node --check ui/app.js
+      - run: node --check ui/app.js preview/parent.js
