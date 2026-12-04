@@ -78,11 +78,15 @@ pub async fn run(cfg: Config, mut stop: watch::Receiver<bool>) -> Result<(), Str
     let api = cfg
         .api_token_file
         .clone()
-        .map(|file| GateApi::new(&cfg.broker_url, file, cfg.request_timeout))
+        .map(|file| {
+            GateApi::new(&cfg.broker_url, file, cfg.request_timeout)
+                .map(|api| api.with_namespaces(cfg.namespaces.clone()))
+        })
         .transpose()?;
     let snapshots = Snapshots::open(cfg.data_dir.as_deref());
     let ui = tokio::spawn(serve_ui(
-        UiState::new(broker.clone(), snapshots.clone(), cfg.dashboard_url.clone()),
+        UiState::new(broker.clone(), snapshots.clone(), cfg.dashboard_url.clone())
+            .with_namespaces(cfg.namespaces.clone()),
         cfg.ui_port,
         stop.clone(),
     ));

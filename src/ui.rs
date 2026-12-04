@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::broker::{encode_component, Broker};
+use crate::config::Namespaces;
 use crate::gate::{read_inputs, Inputs};
 use crate::kube::{read_analysis_runs, read_replica_sets, read_rollout};
 use crate::snapshots::{now_ms, wait_key, Snapshot, Snapshots};
@@ -138,6 +139,7 @@ pub struct UiState {
     broker: Broker,
     snapshots: Snapshots,
     dashboard_url: Option<String>,
+    namespaces: Namespaces,
     live: LiveCache,
 }
 
@@ -147,8 +149,16 @@ impl UiState {
             broker,
             snapshots,
             dashboard_url,
+            namespaces: Namespaces::any(),
             live: Arc::default(),
         }
+    }
+
+    /// Show only Rollouts in `namespaces`; a context naming another is
+    /// answered 404 with the reason, before any read.
+    pub fn with_namespaces(mut self, namespaces: Namespaces) -> Self {
+        self.namespaces = namespaces;
+        self
     }
 
     /// The Rollout read now, or by another viewer under
@@ -260,7 +270,7 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
     let Some(raw_inputs) = gate.inputs.as_ref() else {
         return problem(StatusCode::NOT_FOUND, "the gate has not reached its wait");
     };
-    let inputs = match read_inputs(raw_inputs) {
+    let inputs = match read_inputs(raw_inputs, &state.namespaces) {
         Some(Ok(i)) => i,
         Some(Err(e)) => return problem(StatusCode::NOT_FOUND, &e),
         None => return problem(StatusCode::NOT_FOUND, "the gate's inputs name no Rollout"),

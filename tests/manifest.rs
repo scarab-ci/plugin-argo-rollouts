@@ -28,7 +28,10 @@ fn the_manifest_is_a_valid_plugin_manifest() {
         .map(|o| o.name.as_str())
         .collect();
     assert_eq!(outputs, ["revision"]);
-    assert_eq!(manifest.config_keys, ["ROLLOUTS_DASHBOARD_URL"]);
+    assert_eq!(
+        manifest.config_keys,
+        ["ROLLOUTS_DASHBOARD_URL", "ALLOWED_NAMESPACES"]
+    );
 }
 
 #[test]

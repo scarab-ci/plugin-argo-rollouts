@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use scarab_plugin_argo_rollouts::config::Namespaces;
 use scarab_plugin_argo_rollouts::ui::router;
 use support::fake_kube::{fixture, set};
 use support::world::*;
@@ -311,6 +312,21 @@ async fn a_context_without_the_gates_inputs_is_not_found() {
     for ctx in [not_reached, run_panel, no_gate, bad_name] {
         let (status, body) = w.data(Some(&ctx)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{ctx}: {body}");
+    }
+    assert!(w.kube.lock().requests.is_empty());
+}
+
+#[tokio::test]
+async fn a_rollout_outside_allowed_namespaces_is_refused_before_any_read() {
+    let w = World::with_namespaces(Namespaces::only(["checkout"])).await;
+    w.kube.put_rollout(canary());
+    for state in ["open", "passed"] {
+        let (status, body) = w.data(Some(&context(state))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{state}: {body}");
+        assert_eq!(
+            body["error"],
+            format!("`namespace` `{NS}` is not in this installation's ALLOWED_NAMESPACES")
+        );
     }
     assert!(w.kube.lock().requests.is_empty());
 }

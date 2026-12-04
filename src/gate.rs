@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::broker::{encode_component, Broker, BrokerError};
+use crate::config::{Namespaces, ENV_ALLOWED_NAMESPACES};
 use crate::kube::{
     is_object_name, read_analysis_runs, read_replica_sets, read_rollout, ReplicaSet, Rollout,
 };
@@ -110,9 +111,10 @@ pub struct Inputs {
     pub image: String,
 }
 
-/// What the inputs say, or why they name no Rollout. `None`: an input is
-/// missing (the wait is not this gate's).
-pub fn read_inputs(inputs: &Value) -> Option<Result<Inputs, String>> {
+/// What the inputs say, or why they name no Rollout this installation may
+/// read (`namespaces`). `None`: an input is missing (the wait is not this
+/// gate's).
+pub fn read_inputs(inputs: &Value, namespaces: &Namespaces) -> Option<Result<Inputs, String>> {
     let namespace = inputs.get("namespace")?.as_str()?.trim();
     let rollout = inputs.get("rollout")?.as_str()?.trim();
     let image = inputs.get("image")?.as_str()?.trim();
@@ -120,6 +122,11 @@ pub fn read_inputs(inputs: &Value) -> Option<Result<Inputs, String>> {
         return Some(Err(format!(
             "`namespace` {} is not a Kubernetes namespace name",
             quoted(namespace)
+        )));
+    }
+    if !namespaces.allows(namespace) {
+        return Some(Err(format!(
+            "`namespace` `{namespace}` is not in this installation's {ENV_ALLOWED_NAMESPACES}"
         )));
     }
     if !is_object_name(rollout) {
@@ -298,6 +305,9 @@ pub struct GateApi {
     base: String,
     token_file: PathBuf,
     request_timeout: Duration,
+    /// The namespaces whose Rollouts it answers waits on; a wait naming
+    /// another fails.
+    namespaces: Namespaces,
     /// The note last posted on each open wait, so a note is posted when it
     /// changes, not every pass.
     noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
@@ -323,8 +333,16 @@ impl GateApi {
             base: base_url.trim_end_matches('/').to_string(),
             token_file,
             request_timeout,
+            namespaces: Namespaces::any(),
             noted: Default::default(),
         })
+    }
+
+    /// Answer waits only on Rollouts in `namespaces`; a wait naming another
+    /// fails with that reason, before any read.
+    pub fn with_namespaces(mut self, namespaces: Namespaces) -> Self {
+        self.namespaces = namespaces;
+        self
     }
 
     fn note_key(gate: &PendingGate) -> String {
@@ -564,7 +582,7 @@ async fn resolve_one(
     if gate.gate != WAIT_ROLLOUT {
         return Outcome::Skipped;
     }
-    let inputs = match read_inputs(&gate.inputs) {
+    let inputs = match read_inputs(&gate.inputs, &api.namespaces) {
         None => return Outcome::Error("no `namespace`, `rollout` or `image` input".into()),
         Some(Ok(inputs)) => inputs,
         Some(Err(reason)) => {
