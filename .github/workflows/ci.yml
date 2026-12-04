@@ -36,4 +36,6 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
-      - run: node --check ui/app.js preview/parent.js
+      # One file per call: node checks only the first file it is given.
+      - run: node --check ui/app.js
+      - run: node --check preview/parent.js
