@@ -155,18 +155,20 @@ pub fn needs_replica_sets(r: &Rollout, image: &str) -> bool {
 pub fn judge(r: &Rollout, replica_sets: &[ReplicaSet], image: &str) -> Judgement {
     let name = format!("{}/{}", r.metadata.namespace, r.metadata.name);
     let s = &r.status;
-    if r.spec.template.is_none() {
-        // Never valid without a change to the Rollout itself: fail now
-        // rather than at the gate's expiry.
+    // Never valid without a change to the Rollout itself: fail now rather
+    // than at the gate's expiry. A workloadRef Rollout may still carry an
+    // empty `template`, so the reference is checked first.
+    if r.spec.workload_ref.is_some() {
         return Judgement::Fail {
-            reason: if r.spec.workload_ref.is_some() {
-                format!(
-                    "Rollout `{name}` takes its pod template from a workloadRef; \
-                     wait-rollout reads only a Rollout's own template"
-                )
-            } else {
-                format!("Rollout `{name}` has no pod template")
-            },
+            reason: format!(
+                "Rollout `{name}` takes its pod template from a workloadRef; \
+                 wait-rollout reads only a Rollout's own template"
+            ),
+        };
+    }
+    if r.spec.template.is_none() {
+        return Judgement::Fail {
+            reason: format!("Rollout `{name}` has no pod template"),
         };
     }
     let template = r.template_images();

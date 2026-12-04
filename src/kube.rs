@@ -9,11 +9,16 @@
 //! like: `status.observedGeneration` is a string (the generation number,
 //! written as text), and `status.stableRS` keeps its capitals.
 //!
+//! An explicit `null` is read as an absent field ([`decode`]): the API
+//! server writes `null` for some empty lists, and a defaulted field takes
+//! only an absent one.
+//!
 //! [`read_rollout`], [`read_analysis_runs`] and [`read_replica_sets`] read
 //! them through the broker, each a path of a `manifest.json` read rule.
 
 use std::collections::BTreeMap;
 
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -287,8 +292,9 @@ impl Rollout {
     ///
     /// Right after a merge the spec carries the new template while the
     /// status still describes the old one (its phase, its hash, a leftover
-    /// abort). A status without an observed generation, or with one that is
-    /// not a number, is taken as current: the pass still needs the stable
+    /// abort). A status without an observed generation is not current
+    /// (unless the object has no generation either). One that is not a
+    /// number is taken as current: the pass still needs the stable
     /// ReplicaSet to run the image ([`crate::gate::judge`]).
     pub fn generation_observed(&self) -> bool {
         match (
@@ -403,6 +409,34 @@ impl ReplicaSet {
 
 // ---------------------------------------------------------------- reads
 
+/// `v` without its `null` object members, at every depth, so a defaulted
+/// field reads an explicit `null` as absent.
+pub fn strip_nulls(v: Value) -> Value {
+    match v {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k, strip_nulls(v)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_nulls).collect()),
+        other => other,
+    }
+}
+
+/// Decode an API object, an explicit `null` read as an absent field.
+pub fn decode<T: DeserializeOwned>(v: Value) -> Result<T, BrokerError> {
+    serde_json::from_value(strip_nulls(v)).map_err(|e| BrokerError::Decode(e.to_string()))
+}
+
+async fn get<T: DeserializeOwned>(
+    broker: &Broker,
+    path: &str,
+    query: &[(&str, &str)],
+) -> Result<T, BrokerError> {
+    decode(broker.kube_get::<Value>(path, query).await?)
+}
+
 /// Is `s` a name the Kubernetes API takes as one path segment: a DNS-1123
 /// subdomain (namespaces and Rollout names are)? Checked before a path is
 /// built from a gate input, so an input can never name another path.
@@ -441,7 +475,7 @@ pub async fn read_rollout(
     name: &str,
 ) -> Result<Rollout, BrokerError> {
     let path = format!("{}/{}", rollouts_path(namespace), encode_component(name));
-    broker.kube_get(&path, &[]).await
+    get(broker, &path, &[]).await
 }
 
 /// A `labelSelector` value matching exactly `labels`.
@@ -469,9 +503,7 @@ pub async fn read_replica_sets(
         encode_component(&rollout.metadata.namespace)
     );
     let selector = label_selector(labels);
-    let list: List<ReplicaSet> = broker
-        .kube_get(&path, &[("labelSelector", &selector)])
-        .await?;
+    let list: List<ReplicaSet> = get(broker, &path, &[("labelSelector", &selector)]).await?;
     Ok(list
         .items
         .into_iter()
@@ -494,12 +526,12 @@ pub async fn read_analysis_runs(
     let mut list_error = None;
     if !hash.is_empty() {
         let selector = format!("{POD_TEMPLATE_HASH_LABEL}={hash}");
-        match broker
-            .kube_get::<List<AnalysisRun>>(
-                &analysis_runs_path(namespace),
-                &[("labelSelector", &selector)],
-            )
-            .await
+        match get::<List<AnalysisRun>>(
+            broker,
+            &analysis_runs_path(namespace),
+            &[("labelSelector", &selector)],
+        )
+        .await
         {
             Ok(list) => runs.extend(
                 list.items
@@ -519,7 +551,7 @@ pub async fn read_analysis_runs(
             analysis_runs_path(namespace),
             encode_component(&run)
         );
-        match broker.kube_get::<AnalysisRun>(&path, &[]).await {
+        match get::<AnalysisRun>(broker, &path, &[]).await {
             Ok(r) => runs.push(r),
             Err(e) if e.status() == Some(404) => {}
             Err(e) => return Err(e),
@@ -569,6 +601,23 @@ mod tests {
         ] {
             assert!(!is_object_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_explicit_null_reads_as_an_absent_field() {
+        let r: Rollout = decode(serde_json::json!({
+            "metadata": { "name": "web", "annotations": null, "labels": null },
+            "spec": {
+                "workloadRef": { "kind": "Deployment", "name": "web" },
+                "template": { "metadata": null, "spec": { "containers": null } },
+                "strategy": { "canary": { "steps": null } }
+            },
+            "status": { "pauseConditions": null, "currentStepIndex": null, "canary": null }
+        }))
+        .unwrap();
+        assert!(r.template_images().is_empty());
+        assert!(r.canary_steps().is_empty());
+        assert_eq!(r.status.current_step_index, None);
     }
 
     #[test]

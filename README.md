@@ -152,11 +152,25 @@ To limit it to some namespaces, bind the ClusterRole with a RoleBinding in
 each of them instead of the ClusterRoleBinding. `GET /version` needs no
 rule: every authenticated client may read it.
 
-A token for the connection:
+A token for the connection, from a Secret Kubernetes keeps filled:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: scarab-rollouts-reader
+  namespace: scarab
+  annotations:
+    kubernetes.io/service-account.name: scarab-rollouts-reader
+type: kubernetes.io/service-account-token
+```
 
 ```sh
-kubectl -n scarab create token scarab-rollouts-reader --duration=8760h
+kubectl -n scarab get secret scarab-rollouts-reader -o jsonpath='{.data.token}' | base64 -d
 ```
+
+`kubectl create token` works too, but the API server may cap the duration
+it is asked for, and the connection stops working when the token expires.
 
 ## Develop
 
