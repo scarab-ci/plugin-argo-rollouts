@@ -75,6 +75,32 @@ async fn the_static_files_are_served_with_their_types_and_load_nothing_from_else
 }
 
 #[tokio::test]
+async fn the_page_serves_its_own_fonts_as_woff2() {
+    let w = World::new().await;
+    for (path, len) in [
+        ("/ui/fonts/inter-latin-400-normal.woff2", 23_664),
+        ("/ui/fonts/inter-latin-600-normal.woff2", 24_452),
+        ("/ui/fonts/jetbrains-mono-latin-500-normal.woff2", 21_832),
+    ] {
+        let resp = router(w.ui.clone())
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert_eq!(resp.headers()["content-type"], "font/woff2", "{path}");
+        assert_eq!(resp.headers()["cache-control"], "no-cache", "{path}");
+        assert!(resp.headers().contains_key("etag"), "{path}");
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(body.len(), len, "{path}");
+        assert_eq!(&body[..4], b"wOF2", "{path}");
+    }
+    let (status, _, _) = get(&w, "/ui/fonts/other.woff2").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn a_static_file_has_an_etag_and_a_matching_request_is_not_modified() {
     let w = World::new().await;
     let resp = router(w.ui.clone())

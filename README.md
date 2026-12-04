@@ -272,7 +272,9 @@ The page (`ui/`) is plain HTML, CSS and JavaScript with no build step. It
 runs in a sandboxed frame with an opaque origin under a CSP that allows
 script, style and requests only from its own base: no inline scripts, no
 other sites, no storage. Its colours and fonts are Scarab's theme tokens,
-which the parent sends in `scarab:context`. The static files are readable
+which the parent sends in `scarab:context`. A frame may load fonts only from
+its own base, so the plugin serves the Inter and JetBrains Mono files the
+Scarab web UI uses, under `/ui/fonts/`. The static files are readable
 by anyone who knows the installation id, so they hold no secrets; the data
 comes from `/ui/api/data`, which Scarab calls with the viewer's frame token
 and the frame context header.
@@ -294,3 +296,10 @@ The gate states the page reads are `open`, `passed`, `failed`, `expired` and
 ## License
 
 AGPL-3.0-only, as Scarab.
+
+The page's fonts in `ui/fonts/` are not under the AGPL: Inter (Copyright 2016
+The Inter Project Authors) and JetBrains Mono (Copyright 2020 The JetBrains
+Mono Project Authors), both under the SIL Open Font License 1.1. The licence
+texts are beside them, `OFL-Inter.txt` and `OFL-JetBrainsMono.txt`. The files
+are the latin subsets from `@fontsource/inter` and `@fontsource/jetbrains-mono`
+5.2.8.
