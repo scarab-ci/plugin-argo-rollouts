@@ -65,6 +65,11 @@ main { padding: 16px 20px 20px; }
 p { margin: 0; }
 .quiet { color: var(--quiet); }
 .mono { font: var(--t-mono); }
+/* An image reference wraps only between its path segments (app.js
+   imageRef): a segment stays on one line, so a name never splits at its
+   hyphen; a segment too long for that may wrap anywhere. */
+.ref > span { white-space: nowrap; }
+.ref > span.long { white-space: normal; overflow-wrap: anywhere; }
 .notice { border: 1px solid var(--hold); border-radius: 5px; padding: 10px 12px; margin: 0 0 20px; color: var(--second); }
 .notice.bad { border-color: var(--bad); }
 .notice b { font: var(--t-label); color: var(--fg); }
@@ -93,7 +98,6 @@ p { margin: 0; }
 .track { position: relative; height: 32px; border-radius: 7px; overflow: hidden; background: var(--chrome); border: 1px solid var(--line); }
 .seg { position: absolute; top: 0; bottom: 0; transition: width .6s ease-out; }
 .seg.new { left: 0; background: var(--good); }
-.seg.new.bad { background: var(--bad); opacity: .35; }
 .seg.old { right: 0; background: var(--quiet); opacity: .55; }
 .seglbl { position: absolute; top: 50%; transform: translateY(-50%); font: var(--t-mono); color: var(--on-fill); white-space: nowrap; pointer-events: none; }
 .tick { position: absolute; top: 32px; width: 1px; height: 4px; background: var(--line); }

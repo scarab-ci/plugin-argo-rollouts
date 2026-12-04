@@ -147,6 +147,16 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
             set(&mut r, "/status/currentPodHash", json!("5d7f9c8b6f"));
             set(&mut r, "/status/currentStepIndex", json!(8));
             set(&mut r, "/status/canary", json!({}));
+            // Revision 13's ReplicaSet runs the template above: both its
+            // images, and all 5 Pods of the Healthy Rollout.
+            set(
+                &mut sets[0],
+                "/spec/template/spec/initContainers",
+                json!([{ "name": "migrate", "image": "ghcr.io/acme/payments-migrate:b81d0a2" }]),
+            );
+            set(&mut sets[0], "/status/replicas", json!(5));
+            set(&mut sets[0], "/status/readyReplicas", json!(5));
+            set(&mut sets[0], "/status/availableReplicas", json!(5));
             sets.remove(1);
             return (r, Vec::new(), sets);
         }
