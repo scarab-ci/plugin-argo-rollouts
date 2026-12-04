@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use scarab_plugin_argo_rollouts::config::Namespaces;
-use scarab_plugin_argo_rollouts::ui::router;
+use scarab_plugin_argo_rollouts::ui::{router, UiState};
+use support::fake_broker::Upstream;
 use support::fake_kube::{fixture, set};
 use support::world::*;
 
@@ -71,6 +72,35 @@ async fn the_static_files_are_served_with_their_types_and_load_nothing_from_else
     let (status, content_type, _) = get(&w, "/ui/other.html").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(content_type, "application/json");
+}
+
+#[tokio::test]
+async fn a_static_file_has_an_etag_and_a_matching_request_is_not_modified() {
+    let w = World::new().await;
+    let resp = router(w.ui.clone())
+        .oneshot(Request::get("/ui/app.js").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["cache-control"], "no-cache");
+    let tag = resp.headers()["etag"].to_str().unwrap().to_string();
+    assert!(tag.starts_with('"') && tag.ends_with('"'), "{tag}");
+
+    let again = router(w.ui.clone())
+        .oneshot(
+            Request::get("/ui/app.js")
+                .header("if-none-match", &tag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(again.headers()["etag"], tag.as_str());
+    let body = axum::body::to_bytes(again.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(body.is_empty());
 }
 
 #[tokio::test]
@@ -179,6 +209,27 @@ async fn an_analysis_run_the_list_misses_is_read_by_the_name_the_rollout_gives()
 }
 
 #[tokio::test]
+async fn viewers_asking_while_a_read_runs_wait_for_it() {
+    let w = World::new().await;
+    w.kube.put_rollout(canary());
+    w.fb.lock().upstream.insert(
+        format!("/apis/argoproj.io/v1alpha1/namespaces/{NS}/rollouts/{NAME}"),
+        Upstream::Delay(std::time::Duration::from_millis(300)),
+    );
+    let ctx = context("open");
+    let (a, b, c) = tokio::join!(w.data(Some(&ctx)), w.data(Some(&ctx)), w.data(Some(&ctx)));
+    for (status, body) in [a, b, c] {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["rollout"]["weight"], 20);
+    }
+    assert_eq!(
+        w.kube
+            .count("/apis/argoproj.io/v1alpha1/namespaces/payments/rollouts/"),
+        1
+    );
+}
+
+#[tokio::test]
 async fn viewers_polling_together_share_one_read() {
     let w = World::new().await;
     w.kube.put_rollout(canary());
@@ -234,12 +285,16 @@ async fn a_gate_that_ended_elsewhere_shows_the_last_view_read_while_it_was_open(
     let (_, open) = w.data(Some(&context("open"))).await;
     assert_eq!(open["rollout"]["weight"], 20);
 
-    // It expired; the Rollout has moved since.
+    // It expired, or someone cancelled the Run; the Rollout has moved
+    // since.
     w.kube.put_rollout(healthy_new());
-    let (_, body) = w.data(Some(&context("expired"))).await;
-    assert_eq!(body["source"], "snapshot");
-    assert_eq!(body["final"], false);
-    assert_eq!(body["rollout"]["weight"], 20);
+    for state in ["expired", "cancelled"] {
+        let (_, body) = w.data(Some(&context(state))).await;
+        assert_eq!(body["source"], "snapshot", "{state}");
+        assert_eq!(body["gate"]["state"], state);
+        assert_eq!(body["final"], false, "{state}");
+        assert_eq!(body["rollout"]["weight"], 20, "{state}");
+    }
 }
 
 #[tokio::test]
@@ -269,6 +324,49 @@ async fn a_failed_read_answers_the_error_over_the_last_view() {
         format!("Rollout `{NS}/{NAME}` was not found")
     );
     assert_eq!(body["rollout"]["weight"], 20, "the last view stays");
+}
+
+#[tokio::test]
+async fn a_failed_read_tells_the_viewer_its_status_not_the_upstream_body() {
+    let w = World::new().await;
+    w.kube.put_rollout(canary());
+    w.fb.lock().upstream.insert(
+        format!("/apis/argoproj.io/v1alpha1/namespaces/{NS}/rollouts/{NAME}"),
+        Upstream::Status(403),
+    );
+    let (status, body) = w.data(Some(&context("open"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["error"],
+        format!("cannot read Rollout `{NS}/{NAME}`: the broker answered 403")
+    );
+    assert!(!body.to_string().contains("upstream 403"), "{body}");
+}
+
+#[tokio::test]
+async fn without_a_dashboard_url_there_is_no_link() {
+    let w = World::new().await;
+    w.kube.put_rollout(canary());
+    let ui = UiState::new(w.broker.clone(), w.snapshots.clone(), None);
+    let resp = router(ui)
+        .oneshot(
+            Request::get("/ui/api/data")
+                .header(
+                    scarab_plugin_argo_rollouts::ui::FRAME_CONTEXT_HEADER,
+                    encode(&context("open")),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["dashboard_url"], Value::Null);
+    assert!(body["rollout"].is_object());
 }
 
 #[tokio::test]
@@ -309,10 +407,18 @@ async fn a_context_without_the_gates_inputs_is_not_found() {
     no_gate.as_object_mut().unwrap().remove("gate");
     let mut bad_name = context("open");
     bad_name["gate"]["inputs"]["rollout"] = json!("../secrets");
-    for ctx in [not_reached, run_panel, no_gate, bad_name] {
+    let mut omitted = context("open");
+    omitted["gate"].as_object_mut().unwrap().remove("inputs");
+    omitted["gate"]["inputs_omitted"] = json!(true);
+    for ctx in [not_reached, run_panel, no_gate, bad_name, omitted.clone()] {
         let (status, body) = w.data(Some(&ctx)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{ctx}: {body}");
     }
+    let (_, body) = w.data(Some(&omitted)).await;
+    assert!(
+        body["error"].as_str().unwrap().contains("size limit"),
+        "{body}"
+    );
     assert!(w.kube.lock().requests.is_empty());
 }
 
