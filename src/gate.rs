@@ -26,10 +26,11 @@
 //!   Rollout is (`step 4/8 · 20% · analysis running`), and its expiry ends
 //!   it.
 //!
-//! Before it answers, the plugin builds the view from the same read; once
-//! the gate API accepts the answer, it keeps that view as the wait's final
-//! snapshot ([`crate::snapshots`]), so the page shows the Rollout as it was
-//! when the gate ended. Every fail reason is cut to
+//! Before it answers, the plugin builds the view from the same read and
+//! keeps it as the wait's provisional snapshot; once the gate API accepts
+//! the answer, that snapshot becomes final ([`crate::snapshots`]), so the
+//! page shows the Rollout as it was when the gate ended, even after a
+//! restart between the answer and the keep. Every fail reason is cut to
 //! [`GATE_REASON_MAX_BYTES`], the most the gate API takes.
 //!
 //! What it knows of Scarab is the gate API's HTTP contract, spelled out here
@@ -619,24 +620,36 @@ async fn resolve_one(
         }
         return Outcome::Waiting(why);
     }
-    let snapshot = final_snapshot(broker, &rollout, replica_sets, &inputs, &verdict).await;
+    let snapshot = decided_snapshot(broker, &rollout, replica_sets, &inputs, &verdict).await;
+    // Kept, on disk when there is one, before the answer is sent: a restart
+    // right after the gate API accepts it still has the view that decided
+    // it.
+    let provisional = snapshots
+        .put_provisional(&gate.snapshot_keys(), snapshot)
+        .await;
     if let Err(e) = api.answer(gate, &verdict).await {
+        // Refused (or never sent): the wait stays open, the page goes on
+        // reading the Rollout live, and the wait gets back what it held.
+        // With no answer at all (the connection failed), the gate API may
+        // have taken it: the provisional snapshot stays, and the next pass
+        // replaces it if the wait is still open.
+        if !matches!(e, BrokerError::Transport(_)) {
+            snapshots.discard(provisional).await;
+        }
         return Outcome::Error(format!("answering: {e}"));
     }
-    // Kept once the answer is accepted: a refused answer leaves the wait
-    // open, and the page goes on reading the Rollout live.
-    snapshots.put(&gate.snapshot_keys(), &snapshot);
+    snapshots.promote(provisional).await;
     match verdict {
         Judgement::Pass { .. } => Outcome::Released,
         _ => Outcome::Failed,
     }
 }
 
-/// The final snapshot of the read that decided `verdict`, built before the
+/// The snapshot of the read that decided `verdict`, built before the
 /// answer is sent. The Rollout is the one judged; the AnalysisRuns and
 /// ReplicaSets are read now (a read that fails leaves them out, and never
 /// holds the answer up).
-async fn final_snapshot(
+async fn decided_snapshot(
     broker: &Broker,
     rollout: &Rollout,
     replica_sets: Option<Vec<ReplicaSet>>,
@@ -665,7 +678,8 @@ async fn final_snapshot(
     };
     Snapshot {
         taken_at: now_ms(),
-        is_final: true,
+        is_final: false,
+        provisional: true,
         outcome: Some(outcome.into()),
         view,
     }
