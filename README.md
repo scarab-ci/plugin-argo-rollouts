@@ -35,7 +35,11 @@ On each pass (every 15 s) the plugin reads the Rollout and decides:
    merge, the Rollout still shows the earlier revision, finished and Healthy.
 2. **Wait** until the Rollout's status describes that template
    (`status.observedGeneration` equals `metadata.generation`), so an earlier
-   update's state is not read as this one's.
+   update's state is not read as this one's. One exception: an
+   `InvalidSpec` condition seen on two passes in a row at the same
+   generation fails the gate, since Argo may never read a spec it finds
+   invalid. One pass alone only notes it, as the condition can be left
+   from the earlier generation.
 3. **Fail** when `status.abort` is true. Argo sets it when an analysis ends
    Failed or Error, and when someone aborts the update.
 4. **Fail** when the Rollout has an `InvalidSpec` condition with status
@@ -100,10 +104,12 @@ Below the gate's step, Scarab shows the plugin's page in a sandboxed frame:
 
 The page is read-only: it does not promote or abort. While the gate is open
 it reads the Rollout every 5 s. Once the gate has ended, it shows the
-Rollout as the plugin read it when the gate ended, not as it is now. The
-plugin keeps those snapshots in memory, and on disk when the installation
-mounts a volume at `/data`; without a volume, a restart loses them and the
-page says so.
+Rollout as the plugin read it when the gate ended, not as it is now. When
+the plugin answers the gate, it keeps the read that decided the answer
+before it sends the answer. The plugin keeps those snapshots in memory (at
+most 2048 of them and 64 MiB), and on disk when the installation mounts a
+volume at `/data`; without a volume, a restart loses them and the page says
+so.
 
 Without traffic routing, Argo Rollouts makes the split by Pod counts; the
 page then shows the step's `setWeight` and says so.
