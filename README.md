@@ -261,9 +261,9 @@ docker build -t plugin-argo-rollouts .
 The tests run the plugin against a fake broker and a fake Kubernetes API,
 both in process: no cluster and no network calls. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
-uses) is a path to a Scarab checkout until a Scarab release has the
-manifest's `ui` field; then it is pinned to that release's tag, and the
-Docker and CI builds, which cannot reach the path, work.
+uses) points at Scarab's `feat/framed-plugin-ui` branch (Cargo.lock pins
+the commit) until a Scarab release has the manifest's `ui` field; then it is
+pinned to that release's tag.
 
 `tests/fixtures/broker_routes.json` lists the broker routes this plugin
 calls, and `tests/broker_routes.rs` checks it calls no others and that every
