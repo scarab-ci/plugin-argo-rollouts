@@ -10,7 +10,10 @@
 //!   Healthy;
 //! - nothing until the Rollout's status describes that template (its
 //!   observed generation), so an earlier update's state is never read as
-//!   this one's;
+//!   this one's; except that an `InvalidSpec` condition seen on two passes
+//!   in a row at the same unread generation fails the wait (Argo may never
+//!   read a spec it finds invalid, and one pass may see a condition left
+//!   from the earlier generation);
 //! - **fail**, with Argo's message, when Argo aborted the update
 //!   (`status.abort`, which a Failed or Error analysis sets) or reports the
 //!   spec invalid (an `InvalidSpec` condition);
@@ -180,10 +183,40 @@ pub fn needs_replica_sets(r: &Rollout, image: &str) -> bool {
         && s.stable_rs == s.current_pod_hash
 }
 
+/// Why the wait fails when Argo reports `r`'s spec invalid (its
+/// `InvalidSpec` condition, else the status message), or `None`.
+fn invalid_spec_reason(r: &Rollout, name: &str) -> Option<String> {
+    let c = r.invalid_spec()?;
+    let detail = match c.message.trim() {
+        "" => r.status.message.trim(),
+        m => m,
+    };
+    let head = format!("Rollout `{name}` has an invalid spec");
+    Some(if detail.is_empty() {
+        head
+    } else {
+        format!("{head}: {detail}")
+    })
+}
+
+/// Does `r` report its spec invalid at a generation Argo has not read?
+/// The generation, when it does. [`resolve_pass`] keeps it from one pass
+/// to the next for [`judge`]'s `invalid_last_pass`.
+pub fn invalid_unread(r: &Rollout) -> Option<i64> {
+    (!r.generation_observed() && r.invalid_spec().is_some()).then_some(r.metadata.generation)
+}
+
 /// `wait-rollout` on one Rollout. A pure function of what the API said, so
 /// every rule is a table test. `replica_sets` is read only when
 /// [`needs_replica_sets`] says so; pass `&[]` otherwise.
-pub fn judge(r: &Rollout, replica_sets: &[ReplicaSet], image: &str) -> Judgement {
+/// `invalid_last_pass`: the last pass saw the same [`invalid_unread`]
+/// generation.
+pub fn judge(
+    r: &Rollout,
+    replica_sets: &[ReplicaSet],
+    image: &str,
+    invalid_last_pass: bool,
+) -> Judgement {
     let name = format!("{}/{}", r.metadata.namespace, r.metadata.name);
     let s = &r.status;
     // Never valid without a change to the Rollout itself: fail now rather
@@ -222,6 +255,20 @@ pub fn judge(r: &Rollout, replica_sets: &[ReplicaSet], image: &str) -> Judgement
         };
     }
     if !r.generation_observed() {
+        // Argo may never read a spec it finds invalid, so the wait would
+        // last until its expiry. One pass is not enough to fail: the
+        // condition can be left from the earlier generation.
+        if let Some(reason) = invalid_spec_reason(r, &name) {
+            if invalid_last_pass {
+                return Judgement::Fail { reason };
+            }
+            return Judgement::Wait {
+                why: format!(
+                    "waiting for Argo Rollouts to read the new pod template of `{name}`; \
+                     it reports the spec invalid"
+                ),
+            };
+        }
         return Judgement::Wait {
             why: format!("waiting for Argo Rollouts to read the new pod template of `{name}`"),
         };
@@ -243,19 +290,8 @@ pub fn judge(r: &Rollout, replica_sets: &[ReplicaSet], image: &str) -> Judgement
             reason: with_message(format!("Rollout `{name}` was aborted")),
         };
     }
-    if let Some(c) = r.invalid_spec() {
-        let detail = match c.message.trim() {
-            "" => message,
-            m => m,
-        };
-        let head = format!("Rollout `{name}` has an invalid spec");
-        return Judgement::Fail {
-            reason: if detail.is_empty() {
-                head
-            } else {
-                format!("{head}: {detail}")
-            },
-        };
+    if let Some(reason) = invalid_spec_reason(r, &name) {
+        return Judgement::Fail { reason };
     }
     // Degraded without an abort: a progress deadline passed. Argo can still
     // recover the Rollout, so the gate waits; its expiry ends the wait.
@@ -312,6 +348,10 @@ pub struct GateApi {
     /// The note last posted on each open wait, so a note is posted when it
     /// changes, not every pass.
     noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Each open wait whose Rollout the last pass saw report its spec
+    /// invalid at a generation Argo had not read, with that generation
+    /// ([`invalid_unread`]).
+    invalid_unread: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, i64>>>,
 }
 
 impl GateApi {
@@ -336,6 +376,7 @@ impl GateApi {
             request_timeout,
             namespaces: Namespaces::any(),
             noted: Default::default(),
+            invalid_unread: Default::default(),
         })
     }
 
@@ -396,10 +437,32 @@ impl GateApi {
         sent.map(|_| ())
     }
 
-    /// Forget the notes of waits that are no longer open.
+    /// Keep this pass's [`invalid_unread`] generation of `gate`'s Rollout
+    /// (or forget it, `None`), and say whether the last pass kept the same.
+    fn invalid_twice(&self, gate: &PendingGate, generation: Option<i64>) -> bool {
+        let key = Self::note_key(gate);
+        let mut seen = self
+            .invalid_unread
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match generation {
+            Some(g) => seen.insert(key, g) == Some(g),
+            None => {
+                seen.remove(&key);
+                false
+            }
+        }
+    }
+
+    /// Forget the notes, and the invalid specs seen, of waits that are no
+    /// longer open.
     fn forget_closed_waits(&self, gates: &[PendingGate]) {
         let open: std::collections::HashSet<String> = gates.iter().map(Self::note_key).collect();
         self.noted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k, _| open.contains(k));
+        self.invalid_unread
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k, _| open.contains(k));
@@ -607,10 +670,12 @@ async fn resolve_one(
             Err(e) => return Outcome::Error(format!("reading ReplicaSets of `{name}`: {e}")),
         }
     }
+    let invalid_last_pass = api.invalid_twice(gate, invalid_unread(&rollout));
     let verdict = judge(
         &rollout,
         replica_sets.as_deref().unwrap_or(&[]),
         &inputs.image,
+        invalid_last_pass,
     );
     if let Judgement::Wait { why } = verdict {
         // A status line for the Run page: a note that cannot be posted
