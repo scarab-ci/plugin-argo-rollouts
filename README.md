@@ -114,6 +114,7 @@ page then shows the step's `setWeight` and says so.
 |---|---|---|
 | Progressing: step 4 of 8, 20%, analysis running | ![progressing, light](docs/screenshots/progressing-light.png) | ![progressing, dark](docs/screenshots/progressing-dark.png) |
 | Paused until promoted | ![paused, light](docs/screenshots/paused-light.png) | ![paused, dark](docs/screenshots/paused-dark.png) |
+| Degraded past its progress deadline (the gate still waits) | ![degraded, light](docs/screenshots/degraded-light.png) | ![degraded, dark](docs/screenshots/degraded-dark.png) |
 | Aborted by a failed analysis (gate failed) | ![aborted, light](docs/screenshots/aborted-light.png) | ![aborted, dark](docs/screenshots/aborted-dark.png) |
 | Healthy at the new revision (gate passed) | ![healthy, light](docs/screenshots/healthy-light.png) | ![healthy, dark](docs/screenshots/healthy-dark.png) |
 | Waiting for the merge to reach the Rollout | ![waiting, light](docs/screenshots/waiting-light.png) | ![waiting, dark](docs/screenshots/waiting-dark.png) |
