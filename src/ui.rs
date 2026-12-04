@@ -3,8 +3,9 @@
 //! kinds of request here:
 //!
 //! - **static files**, `/ui/step.html`, `/ui/app.js`, `/ui/style.css`:
-//!   the same for every viewer and Run, with no context. Anyone who knows
-//!   the installation id can read them, so they hold no secret and no data;
+//!   the same for every viewer and Run, with no context, each with an
+//!   `ETag` (a matching `If-None-Match` is 304). Anyone who knows the
+//!   installation id can read them, so they hold no secret and no data;
 //! - **data**, `/ui/api/data`: core checks the viewer's frame token and
 //!   strips it, then adds the `x-scarab-frame-context` header: base64url
 //!   JSON naming the Run, the step, the attempt and the gate's state and
@@ -12,11 +13,15 @@
 //!   that header.
 //!
 //! `/ui/api/data` answers the Rollout the gate's inputs name
-//! ([`DataAnswer`]): read now while the gate is open (shared by every
-//! viewer for [`LIVE_CACHE_TTL`]), and the snapshot kept for the wait once
-//! the gate has ended, never the Rollout as it is now
+//! ([`DataAnswer`]): read now while the gate is open (one read at a time
+//! per Rollout, shared by every viewer while it runs and for
+//! [`LIVE_CACHE_TTL`] after), and the snapshot kept for the wait once the
+//! gate has ended (any state but `open`), never the Rollout as it is now
 //! ([`crate::snapshots`]). A missing or unreadable header is 400; a context
-//! without the gate's inputs (the gate has not reached its wait) is 404.
+//! without the gate's inputs (the gate has not reached its wait, or core
+//! left them out for size) or naming a namespace outside
+//! `ALLOWED_NAMESPACES` is 404. A failed read is logged whole; the viewer
+//! gets its HTTP status only, never the upstream body.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -31,7 +36,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::broker::{encode_component, Broker};
+use crate::broker::{encode_component, Broker, BrokerError};
 use crate::config::Namespaces;
 use crate::gate::{read_inputs, Inputs};
 use crate::kube::{read_analysis_runs, read_replica_sets, read_rollout};
@@ -73,7 +78,8 @@ pub struct FrameContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrameGate {
-    /// `open` | `passed` | `failed` | `expired` | `not_reached`.
+    /// `open` | `passed` | `failed` | `expired` | `cancelled` |
+    /// `not_reached`. Any state but `open` is read as ended.
     pub state: String,
     /// When it ended (Unix ms), or null.
     #[serde(default)]
@@ -81,6 +87,10 @@ pub struct FrameGate {
     /// The gate's inputs, only once the wait is reached.
     #[serde(default, skip_serializing)]
     pub inputs: Option<Value>,
+    /// Core left `inputs` out: the context would have been over its size
+    /// limit.
+    #[serde(default, skip_serializing)]
+    pub inputs_omitted: bool,
 }
 
 /// Read the context header: base64url (padding optional) of a JSON object
@@ -128,10 +138,12 @@ pub struct FrameGateOut {
     pub resolved_at: Option<i64>,
 }
 
-/// One live read, shared by viewers for [`LIVE_CACHE_TTL`].
-type LiveEntry = (Instant, Result<RolloutView, String>);
+/// One live read: every viewer that asks while it runs waits for it, and
+/// its result (stamped when the read ended) answers for
+/// [`LIVE_CACHE_TTL`] after.
+type LiveRead = Arc<tokio::sync::OnceCell<(Instant, Result<RolloutView, String>)>>;
 /// Live reads by namespace, Rollout and image.
-type LiveCache = Arc<Mutex<HashMap<(String, String, String), LiveEntry>>>;
+type LiveCache = Arc<Mutex<HashMap<(String, String, String), LiveRead>>>;
 
 /// What the page's handlers share. Cheap to clone.
 #[derive(Clone)]
@@ -161,7 +173,8 @@ impl UiState {
         self
     }
 
-    /// The Rollout read now, or by another viewer under
+    /// The Rollout read now: by this call, by a read another viewer's call
+    /// started and this one waits for, or by one that ended under
     /// [`LIVE_CACHE_TTL`] ago.
     async fn live_view(&self, inputs: &Inputs) -> Result<RolloutView, String> {
         let key = (
@@ -169,19 +182,22 @@ impl UiState {
             inputs.rollout.clone(),
             inputs.image.clone(),
         );
-        {
+        let read: LiveRead = {
             let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-            live.retain(|_, (at, _)| at.elapsed() < LIVE_CACHE_TTL);
-            if let Some((_, view)) = live.get(&key) {
-                return view.clone();
-            }
-        }
-        let view = self.read_view(inputs).await;
-        self.live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(key, (Instant::now(), view.clone()));
-        view
+            // A read still running is kept; an ended one for its TTL.
+            live.retain(|_, read| {
+                read.get()
+                    .is_none_or(|(ended, _)| ended.elapsed() < LIVE_CACHE_TTL)
+            });
+            live.entry(key).or_default().clone()
+        };
+        let (_, view) = read
+            .get_or_init(|| async {
+                let view = self.read_view(inputs).await;
+                (Instant::now(), view)
+            })
+            .await;
+        view.clone()
     }
 
     async fn read_view(&self, inputs: &Inputs) -> Result<RolloutView, String> {
@@ -190,14 +206,16 @@ impl UiState {
             .await
             .map_err(|e| match e.status() {
                 Some(404) => format!("Rollout `{name}` was not found"),
-                _ => format!("cannot read Rollout `{name}`: {e}"),
+                _ => viewer_error(&format!("cannot read Rollout `{name}`"), &e),
             })?;
         let (runs, sets) = futures::join!(
             read_analysis_runs(&self.broker, &rollout),
             read_replica_sets(&self.broker, &rollout)
         );
-        let runs = runs.map_err(|e| format!("cannot read the AnalysisRuns of `{name}`: {e}"))?;
-        let sets = sets.map_err(|e| format!("cannot read the ReplicaSets of `{name}`: {e}"))?;
+        let runs = runs
+            .map_err(|e| viewer_error(&format!("cannot read the AnalysisRuns of `{name}`"), &e))?;
+        let sets = sets
+            .map_err(|e| viewer_error(&format!("cannot read the ReplicaSets of `{name}`"), &e))?;
         Ok(rollout_view(&rollout, &inputs.image, &runs, &sets))
     }
 
@@ -212,6 +230,19 @@ impl UiState {
     }
 }
 
+/// What a viewer is told of a failed read (`what` failed, and the HTTP
+/// status when there is one). The error itself, with the upstream body the
+/// broker passed back, goes only to the log.
+fn viewer_error(what: &str, e: &BrokerError) -> String {
+    tracing::warn!(error = %e, status = ?e.status(), "rollouts: page read failed: {what}");
+    match e {
+        BrokerError::Status { status, .. } => format!("{what}: the broker answered {status}"),
+        BrokerError::Transport(_) => format!("{what}: the broker did not answer"),
+        BrokerError::Token(_) => format!("{what}: the plugin cannot read its broker token"),
+        BrokerError::Decode(_) => format!("{what}: the answer could not be read"),
+    }
+}
+
 /// The page's routes, under `/ui/`.
 pub fn router(state: UiState) -> Router {
     Router::new()
@@ -223,24 +254,48 @@ pub fn router(state: UiState) -> Router {
         .with_state(state)
 }
 
-fn file(content_type: &'static str, body: &'static str) -> Response {
-    (
-        [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
-        body,
-    )
-        .into_response()
+/// A strong ETag of `body`: FNV-1a, 64 bits. It only tells one build's
+/// file from another's.
+fn etag(body: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in body.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("\"{h:016x}\"")
 }
 
-async fn step_html() -> Response {
-    file("text/html; charset=utf-8", STEP_HTML)
+/// A static file with its ETag: 304 when `If-None-Match` names it.
+fn file(headers: &HeaderMap, content_type: &'static str, body: &'static str) -> Response {
+    let tag = etag(body);
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    let mut resp = if fresh {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        body.into_response()
+    };
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if let Ok(v) = HeaderValue::from_str(&tag) {
+        h.insert(header::ETAG, v);
+    }
+    resp
 }
 
-async fn app_js() -> Response {
-    file("text/javascript; charset=utf-8", APP_JS)
+async fn step_html(headers: HeaderMap) -> Response {
+    file(&headers, "text/html; charset=utf-8", STEP_HTML)
 }
 
-async fn style_css() -> Response {
-    file("text/css; charset=utf-8", STYLE_CSS)
+async fn app_js(headers: HeaderMap) -> Response {
+    file(&headers, "text/javascript; charset=utf-8", APP_JS)
+}
+
+async fn style_css(headers: HeaderMap) -> Response {
+    file(&headers, "text/css; charset=utf-8", STYLE_CSS)
 }
 
 /// A JSON error: core passes back only the content types it allows, and
@@ -268,7 +323,12 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
         return problem(StatusCode::NOT_FOUND, "the context names no gate step");
     };
     let Some(raw_inputs) = gate.inputs.as_ref() else {
-        return problem(StatusCode::NOT_FOUND, "the gate has not reached its wait");
+        let why = if gate.inputs_omitted {
+            "Scarab left the gate's inputs out of the frame context: they are over its size limit"
+        } else {
+            "the gate has not reached its wait"
+        };
+        return problem(StatusCode::NOT_FOUND, why);
     };
     let inputs = match read_inputs(raw_inputs, &state.namespaces) {
         Some(Ok(i)) => i,
