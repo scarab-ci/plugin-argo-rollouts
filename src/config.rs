@@ -4,8 +4,10 @@
 //! re-aim them: `SCARAB_BROKER_URL` and `SCARAB_BROKER_TOKEN_FILE` always;
 //! `SCARAB_API_TOKEN_FILE` for an installation that resolves gates (with it,
 //! the plugin answers its `wait-rollout` gates); `SCARAB_ENDPOINT_PORT` for
-//! one that serves HTTP (its page). The config keys an admin may set are
-//! `ROLLOUTS_DASHBOARD_URL` and `ALLOWED_NAMESPACES`.
+//! one that serves HTTP (its page). The one config key an admin may set is
+//! `ALLOWED_NAMESPACES`. The Argo Rollouts dashboard's address, for the
+//! page's "Open in Argo Rollouts", is the `dashboard` link an org admin
+//! binds in Scarab; the plugin never sees it.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -26,8 +28,6 @@ pub const DEFAULT_DATA_DIR: &str = "/data";
 /// The env variable core sets the page's port in (core's
 /// `PLUGIN_ENV_ENDPOINT_PORT`).
 pub const ENV_ENDPOINT_PORT: &str = "SCARAB_ENDPOINT_PORT";
-/// The config key naming the Argo Rollouts dashboard's base URL.
-pub const ENV_DASHBOARD_URL: &str = "ROLLOUTS_DASHBOARD_URL";
 /// The config key listing the namespaces the gate and the page may read.
 pub const ENV_ALLOWED_NAMESPACES: &str = "ALLOWED_NAMESPACES";
 
@@ -93,9 +93,6 @@ pub struct Config {
     pub request_timeout: Duration,
     /// The port the page is served on.
     pub ui_port: u16,
-    /// The Argo Rollouts dashboard (`https://rollouts.example.com`), for
-    /// the page's "Open in Argo Rollouts" link. `None`: no link.
-    pub dashboard_url: Option<String>,
     /// Where snapshots are written; `None`: memory only.
     pub data_dir: Option<PathBuf>,
     /// The namespaces the gate and the page may read.
@@ -113,7 +110,6 @@ impl Config {
             gate_interval: Duration::from_secs(15),
             request_timeout: Duration::from_secs(30),
             ui_port: DEFAULT_UI_PORT,
-            dashboard_url: None,
             data_dir: None,
             namespaces: Namespaces::any(),
         }
@@ -150,14 +146,6 @@ impl Config {
                 .ok()
                 .filter(|p| *p > 0)
                 .ok_or_else(|| format!("{ENV_ENDPOINT_PORT} must be a port, got {port:?}"))?;
-        }
-        if let Some(url) = set(ENV_DASHBOARD_URL) {
-            if !is_http_url(&url) || url.contains(['?', '#']) {
-                return Err(format!(
-                    "{ENV_DASHBOARD_URL} must be an http(s) URL without a query, got {url:?}"
-                ));
-            }
-            cfg.dashboard_url = Some(url.trim_end_matches('/').to_string());
         }
         // Read raw: only an absent key means every namespace. A key that is
         // set but blank (`ALLOWED_NAMESPACES=`) refuses to start, so a value
@@ -197,7 +185,6 @@ mod tests {
         assert_eq!(cfg.token_file, PathBuf::from(DEFAULT_TOKEN_FILE));
         assert_eq!(cfg.api_token_file, None);
         assert_eq!(cfg.ui_port, DEFAULT_UI_PORT);
-        assert_eq!(cfg.dashboard_url, None);
         assert_eq!(cfg.namespaces, Namespaces::any());
         assert!(cfg.namespaces.allows("anything"));
     }
@@ -230,23 +217,16 @@ mod tests {
     }
 
     #[test]
-    fn the_port_and_the_dashboard_come_from_the_env() {
+    fn the_port_comes_from_the_env() {
         let cfg = Config::from_lookup(env(&[
             ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
             ("SCARAB_ENDPOINT_PORT", "9090"),
-            ("ROLLOUTS_DASHBOARD_URL", "https://rollouts.example.com/"),
         ]))
         .unwrap();
         assert_eq!(cfg.ui_port, 9090);
-        assert_eq!(
-            cfg.dashboard_url.as_deref(),
-            Some("https://rollouts.example.com")
-        );
         for bad in [
             ("SCARAB_ENDPOINT_PORT", "http"),
             ("SCARAB_ENDPOINT_PORT", "0"),
-            ("ROLLOUTS_DASHBOARD_URL", "javascript:alert(1)"),
-            ("ROLLOUTS_DASHBOARD_URL", "https://r.example.com/?x=1"),
         ] {
             let pairs: &'static [(&'static str, &'static str)] = Box::leak(Box::new([
                 ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),

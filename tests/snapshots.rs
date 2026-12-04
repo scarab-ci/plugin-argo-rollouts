@@ -14,10 +14,15 @@ fn view(weight_step: i64) -> scarab_plugin_argo_rollouts::view::RolloutView {
     rollout_view(&r, "ghcr.io/acme/payments-api:9f3c2e1", &[], &[])
 }
 
+/// A directory of its own for each call. The tests run in parallel in one
+/// process, and the clock alone can give two of them the same name (macOS
+/// counts in microseconds), so a counter is part of the name too.
 fn temp_dir() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "scarab-rollouts-snapshots-{}-{}",
+        "scarab-rollouts-snapshots-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

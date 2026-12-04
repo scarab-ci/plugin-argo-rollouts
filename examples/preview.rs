@@ -7,7 +7,7 @@
 //!   mounts the frame as Scarab's Run page does (a sandboxed iframe, the
 //!   `scarab-frame/1` bridge, the Mono palette's theme tokens), with a
 //!   switch for the Rollout's state and the theme;
-//! - `/v1/plugin-frames/preview/{step.html,app.js,style.css}` and
+//! - `/v1/plugin-frames/preview/{step.html,app.js,links.js,style.css}` and
 //!   `/v1/plugin-frames/preview/fonts/…`: the page's files, with the
 //!   Content-Security-Policy core sets on a frame;
 //! - `/v1/plugin-frames/preview/api/data`: what the plugin's
@@ -280,9 +280,6 @@ fn answer(state: &str) -> Option<DataAnswer> {
         taken_at: Some(TAKEN_AT),
         is_final: answered,
         rollout: Some(rollout_view(&rollout, IMAGE, &runs, &sets)),
-        dashboard_url: Some(
-            "https://rollouts.example.com/rollouts/rollout/payments/payments-api".into(),
-        ),
         error: None,
     })
 }
@@ -372,6 +369,10 @@ async fn main() {
                         "app.js" => (
                             "text/javascript; charset=utf-8",
                             include_str!("../ui/app.js"),
+                        ),
+                        "links.js" => (
+                            "text/javascript; charset=utf-8",
+                            include_str!("../ui/links.js"),
                         ),
                         "style.css" => ("text/css; charset=utf-8", include_str!("../ui/style.css")),
                         _ => return StatusCode::NOT_FOUND.into_response(),
