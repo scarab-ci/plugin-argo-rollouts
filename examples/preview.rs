@@ -90,6 +90,7 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
     let mut run = fixture("analysisruns")["items"][0].clone();
     let mut sets = fixture("replicasets")["items"].as_array().unwrap().clone();
     sets.truncate(3); // the fourth is another Rollout's
+
     // Revision 13 is the same template in every state: the `api` image and
     // the `migrate` init container, as revision 14 has them. Only its Pod
     // counts change with the state (a canary's Pod comes out of its 5).
