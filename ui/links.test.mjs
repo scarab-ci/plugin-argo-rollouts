@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 import links from './links.js';
 
@@ -56,4 +57,18 @@ test('an empty, `.` or `..` segment gives no path', () => {
     assert.equal(dashboardPath(['dashboard'], { namespace: 'payments', name: bad }), null);
   }
   assert.equal(rolloutPath({ namespace: 'payments', name: '...' }), '/rollouts/rollout/payments/...');
+});
+
+// In the frame there is no `module`: the script sets `self.rolloutsLinks`, and
+// step.html must load it before app.js, which reads that global.
+test('the page reads it as self.rolloutsLinks, loaded before app.js', () => {
+  const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
+  const frame = { self: {} };
+  vm.runInNewContext(read('links.js'), frame);
+  assert.equal(frame.self.rolloutsLinks.dashboardPath(['dashboard'], view), '/rollouts/rollout/payments/payments-api');
+  const html = read('step.html');
+  const first = html.indexOf('<script src="links.js" defer></script>');
+  const app = html.indexOf('<script src="app.js" defer></script>');
+  assert.ok(first !== -1 && app !== -1 && first < app, html);
+  assert.match(read('app.js'), /\bself\.rolloutsLinks\b/);
 });
