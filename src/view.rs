@@ -511,8 +511,13 @@ fn current_step(r: &Rollout) -> Option<(usize, Step)> {
     steps.get(index).map(|s| (index, Step::from_spec(s)))
 }
 
+/// The first 10 characters of a hash, cut at a character boundary: the
+/// selector is whatever the cluster wrote, not always ASCII.
 fn short_hash(h: &str) -> &str {
-    &h[..h.len().min(10)]
+    match h.char_indices().nth(10) {
+        Some((end, _)) => &h[..end],
+        None => h,
+    }
 }
 
 /// The one line the gate note carries while the gate waits, from the
@@ -794,5 +799,29 @@ mod tests {
         assert!(v.message.as_ref().unwrap().len() <= MAX_MESSAGE_BYTES + '…'.len_utf8());
         assert!(v.phase.len() <= MAX_TEXT_BYTES + '…'.len_utf8());
         assert_eq!(clip("aé", 2), "a…");
+    }
+
+    #[test]
+    fn a_short_hash_is_cut_at_a_character_boundary() {
+        assert_eq!(short_hash("7c9e1a5b4d2f"), "7c9e1a5b4d");
+        assert_eq!(short_hash("5d7f"), "5d7f");
+        // Kept by characters, not bytes: a cut at byte 10 keeps five
+        // characters of the first and falls inside one of the second.
+        assert_eq!(short_hash(&"é".repeat(11)), "é".repeat(10));
+        assert_eq!(
+            short_hash(&format!("a{}", "é".repeat(10))),
+            format!("a{}", "é".repeat(9))
+        );
+        let r: Rollout = serde_json::from_value(json!({
+            "metadata": { "name": "web", "namespace": "payments" },
+            "spec": { "strategy": { "blueGreen": { "activeService": "web" } } },
+            "status": { "blueGreen": { "activeSelector": format!("ab{}", "€".repeat(10)), "previewSelector": "€" } }
+        }))
+        .unwrap();
+        let line = progress_line(&r);
+        assert!(
+            line.contains(&format!("active ab{} ·", "€".repeat(8))),
+            "{line}"
+        );
     }
 }
