@@ -33,7 +33,8 @@ pub const ENV_ALLOWED_NAMESPACES: &str = "ALLOWED_NAMESPACES";
 
 /// The namespaces whose Rollouts the gate and the page may read
 /// (`ALLOWED_NAMESPACES`): every namespace the cluster token can read when
-/// unset. A wait or a page naming another namespace is refused before any
+/// the key is absent. A key that is set but names no namespace refuses to
+/// start. A wait or a page naming another namespace is refused before any
 /// read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Namespaces(Option<BTreeSet<String>>);
@@ -158,7 +159,10 @@ impl Config {
             }
             cfg.dashboard_url = Some(url.trim_end_matches('/').to_string());
         }
-        if let Some(list) = set(ENV_ALLOWED_NAMESPACES) {
+        // Read raw: only an absent key means every namespace. A key that is
+        // set but blank (`ALLOWED_NAMESPACES=`) refuses to start, so a value
+        // lost in templating never allows every namespace.
+        if let Some(list) = get(ENV_ALLOWED_NAMESPACES) {
             cfg.namespaces = Namespaces::parse(&list)?;
         }
         Ok(cfg)
@@ -210,6 +214,18 @@ mod tests {
         assert!(!cfg.namespaces.allows("kube-system"));
         for bad in [",", " , ", "payments,Kube-System", "a/b"] {
             assert!(Namespaces::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn allowed_namespaces_set_but_blank_refuses_to_start() {
+        for blank in ["", "   ", "\t"] {
+            let pairs: &'static [(&'static str, &'static str)] = Box::leak(Box::new([
+                ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
+                ("ALLOWED_NAMESPACES", blank),
+            ]));
+            let err = Config::from_lookup(env(pairs)).unwrap_err();
+            assert!(err.contains("ALLOWED_NAMESPACES"), "{blank:?}: {err}");
         }
     }
 

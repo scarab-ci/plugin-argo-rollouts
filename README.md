@@ -167,8 +167,8 @@ An org admin installs it like any other plugin:
    certificate.
 4. Optionally set `ALLOWED_NAMESPACES` to a comma-separated list of
    namespaces (`payments,checkout`). Unset, the plugin reads in any
-   namespace the token can read. A value that names no namespace (`,`)
-   stops the plugin at start.
+   namespace the token can read. A value that names no namespace (`,`, or
+   the key set to an empty value) stops the plugin at start.
 5. Optionally set `ROLLOUTS_DASHBOARD_URL` to your Argo Rollouts dashboard
    (`https://rollouts.example.com`). The page shows an "Open in Argo
    Rollouts" button only when it is set, and the button asks Scarab to open
