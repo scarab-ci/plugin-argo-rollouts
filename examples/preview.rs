@@ -32,14 +32,21 @@ const IMAGE: &str = "ghcr.io/acme/payments-api:9f3c2e1";
 /// 2026-12-04 10:00 UTC.
 const TAKEN_AT: i64 = 1_796_378_400_000;
 /// The states the switch offers, with the gate state each is shown at.
-const STATES: [(&str, &str); 6] = [
+/// `preview/parent.js` lists the same.
+const STATES: [(&str, &str); 9] = [
     ("waiting", "open"),
     ("progressing", "open"),
     ("paused", "open"),
     ("blue-green", "open"),
+    ("degraded", "open"),
     ("aborted", "failed"),
     ("healthy", "passed"),
+    ("expired", "expired"),
+    ("cancelled", "cancelled"),
 ];
+
+const DEGRADED_MESSAGE: &str =
+    "ProgressDeadlineExceeded: ReplicaSet \"payments-api-7c9e1a5b4d\" has timed out progressing.";
 
 fn fixture(name: &str) -> Value {
     let raw = match name {
@@ -74,7 +81,9 @@ fn measurements(values: &[(&str, &str)]) -> Value {
     )
 }
 
-/// The Rollout, its AnalysisRun and ReplicaSets in `state`.
+/// The Rollout, its AnalysisRun and ReplicaSets in `state`. `expired` is
+/// the last view read while the gate was open (mid-canary), `cancelled` the
+/// paused one.
 fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
     let mut r = fixture("rollout");
     let mut run = fixture("analysisruns")["items"][0].clone();
@@ -110,6 +119,12 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
         );
     };
     match state {
+        "degraded" => {
+            set(&mut r, "/status/phase", json!("Degraded"));
+            set(&mut r, "/status/message", json!(DEGRADED_MESSAGE));
+            set(&mut r, "/status/readyReplicas", json!(4));
+            set(&mut r, "/status/availableReplicas", json!(4));
+        }
         "waiting" => {
             set(
                 &mut r,
@@ -134,7 +149,7 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
             sets.remove(1);
             return (r, Vec::new(), sets);
         }
-        "paused" => {
+        "paused" | "cancelled" => {
             set(&mut r, "/status/phase", json!("Paused"));
             set(&mut r, "/status/message", json!("CanaryPauseStep"));
             set(&mut r, "/status/currentStepIndex", json!(4));
@@ -230,7 +245,7 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
             set(&mut sets[1], "/status/replicas", json!(5));
             set(&mut sets[1], "/status/readyReplicas", json!(5));
         }
-        _ => {} // progressing: the fixture as it is
+        _ => {} // progressing and expired: the fixture as it is
     }
     (r, vec![run], sets)
 }
@@ -243,6 +258,8 @@ fn answer(state: &str) -> Option<DataAnswer> {
     let runs: Vec<AnalysisRun> = runs.into_iter().map(|v| decode(v).unwrap()).collect();
     let sets: Vec<ReplicaSet> = sets.into_iter().map(|v| decode(v).unwrap()).collect();
     let open = *gate == "open";
+    // The plugin keeps a final snapshot only of a gate it answered.
+    let answered = matches!(*gate, "passed" | "failed");
     Some(DataAnswer {
         source: if open { "live" } else { "snapshot" }.into(),
         gate: FrameGateOut {
@@ -250,7 +267,7 @@ fn answer(state: &str) -> Option<DataAnswer> {
             resolved_at: (!open).then_some(TAKEN_AT),
         },
         taken_at: Some(TAKEN_AT),
-        is_final: !open,
+        is_final: answered,
         rollout: Some(rollout_view(&rollout, IMAGE, &runs, &sets)),
         dashboard_url: Some(
             "https://rollouts.example.com/rollouts/rollout/payments/payments-api".into(),
@@ -261,13 +278,14 @@ fn answer(state: &str) -> Option<DataAnswer> {
 
 const BASE_PATH: &str = "/v1/plugin-frames/preview/";
 
-/// The headers core sets on every frame response.
-fn frame_headers(base: &str, content_type: &'static str) -> HeaderMap {
+/// The headers core sets on every frame response. `origin` is the web
+/// UI's, the one page that may embed the frame.
+fn frame_headers(origin: &str, base: &str, content_type: &'static str) -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     let csp = format!(
         "sandbox allow-scripts; default-src 'none'; script-src {base}; style-src {base} 'unsafe-inline'; \
-         img-src {base} data:; font-src {base}; connect-src {base}; frame-ancestors 'self'; \
+         img-src {base} data:; font-src {base}; connect-src {base}; frame-ancestors {origin}; \
          base-uri 'none'; form-action 'none'"
     );
     h.insert(
@@ -304,6 +322,8 @@ async fn main() {
     };
     let file_base = base.clone();
     let data_base = base.clone();
+    let file_origin = origin.clone();
+    let data_origin = origin.clone();
     let app = Router::new()
         .route(
             "/",
@@ -330,6 +350,7 @@ async fn main() {
             "/v1/plugin-frames/preview/{file}",
             get(move |Path(file): Path<String>| {
                 let base = file_base.clone();
+                let origin = file_origin.clone();
                 async move {
                     let (ty, body) = match file.as_str() {
                         "step.html" => {
@@ -342,7 +363,7 @@ async fn main() {
                         "style.css" => ("text/css; charset=utf-8", include_str!("../ui/style.css")),
                         _ => return StatusCode::NOT_FOUND.into_response(),
                     };
-                    (frame_headers(&base, ty), body).into_response()
+                    (frame_headers(&origin, &base, ty), body).into_response()
                 }
             }),
         )
@@ -350,8 +371,9 @@ async fn main() {
             "/v1/plugin-frames/preview/api/data",
             get(move |headers: HeaderMap| {
                 let base = data_base.clone();
+                let origin = data_origin.clone();
                 async move {
-                    let mut h = frame_headers(&base, "application/json");
+                    let mut h = frame_headers(&origin, &base, "application/json");
                     h.remove(header::CONTENT_TYPE);
                     let state = headers
                         .get(header::AUTHORIZATION)

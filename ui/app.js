@@ -8,15 +8,20 @@
 // - It calls api/data with that token. While the gate is open it calls
 //   again every 5 s; once the gate has ended the plugin answers the
 //   snapshot it kept, and the page stops calling.
-// - A 401 means the token ran out: it keeps the last data and waits for the
-//   next scarab:context, which carries a new one. Any other failure shows
-//   "plugin unreachable" over the last data.
+// - A 401 means Scarab refused the token (it ran out, or the viewer's login
+//   did): it keeps the last data, posts scarab:token-refused to the parent
+//   (at most once in 10 s) and waits for the next scarab:context, which
+//   carries a new one. Any other failure shows "plugin unreachable" over the
+//   last data.
+// - The gate states it reads are open, passed, failed, expired and
+//   cancelled; any other is shown as ended, in neutral words.
 // - It reports its height (scarab:resize) and asks the parent to open the
 //   Argo Rollouts dashboard (scarab:open-link); it opens nothing itself.
 (function () {
   'use strict';
 
   var POLL_MS = 5000;
+  var REFUSED_GAP_MS = 10000;
   var root = document.getElementById('root');
   var view = document.getElementById('view');
   var notice = document.getElementById('notice');
@@ -31,6 +36,7 @@
     needToken: false,   // a 401: wait for the next context
     unreachable: false,
     lastHeight: 0,
+    refusedAt: 0,       // when scarab:token-refused was last posted
     themed: []          // the token names applied, so a later context can drop one
   };
 
@@ -80,6 +86,14 @@
     state.themed = applied;
   }
 
+  // The parent mints a new token on this; never more than once in 10 s.
+  function tokenRefused() {
+    var now = Date.now();
+    if (state.refusedAt && now - state.refusedAt < REFUSED_GAP_MS) return;
+    state.refusedAt = now;
+    send({ type: 'scarab:token-refused' });
+  }
+
   function reportHeight() {
     var h = Math.ceil(root.getBoundingClientRect().height);
     if (h > 0 && h !== state.lastHeight) {
@@ -113,6 +127,7 @@
     }).then(function (res) {
       if (res.status === 401) {
         state.needToken = true;
+        tokenRefused();
         return null;
       }
       return res.json().then(function (body) {
@@ -208,10 +223,15 @@
       return renderNotice();
     }
     view.appendChild(head(r));
-    if (r.message && (r.aborted || r.phase === 'Degraded')) {
+    if (r.message && failing(r)) {
       view.appendChild(el('p', 'message bad', r.message));
     } else if (r.message && r.phase !== 'Healthy') {
       view.appendChild(el('p', 'message', r.message));
+    }
+    // Degraded without an abort: Argo can still recover it, and the gate
+    // waits.
+    if (r.template_has_image && r.phase === 'Degraded' && !failing(r) && gateOpen()) {
+      view.appendChild(el('p', 'stepline', 'The gate waits while the Rollout is Degraded: Argo Rollouts can recover it. The gate fails if Argo aborts the update, and its expiry ends the wait.'));
     }
     if (!r.template_has_image) {
       view.appendChild(waitingForImage(r));
@@ -229,6 +249,12 @@
     renderNotice();
   }
 
+  // What makes the gate fail: Argo aborted the update or reports the spec
+  // invalid.
+  function failing(r) {
+    return !!(r.aborted || r.invalid_spec);
+  }
+
   function head(r) {
     var h = el('div', 'head');
     // Before the merge reaches the Rollout, its state is the earlier
@@ -240,11 +266,11 @@
         : 'The Rollout is ' + r.phase + '.'));
       return h;
     }
-    var phase = r.aborted ? 'Aborted' : r.phase;
-    var cls = r.aborted || r.phase === 'Degraded' ? 'pill bad'
+    var phase = r.aborted ? 'Aborted' : r.invalid_spec ? 'Invalid spec' : r.phase;
+    var cls = failing(r) ? 'pill bad'
       : r.phase === 'Healthy' ? 'pill ok'
-      : r.phase === 'Paused' || r.paused ? 'pill hold' : 'pill';
-    h.appendChild(el('span', cls, r.paused && !r.aborted && r.phase !== 'Degraded' ? 'Paused' : phase));
+      : r.phase === 'Degraded' || r.phase === 'Paused' || r.paused ? 'pill hold' : 'pill';
+    h.appendChild(el('span', cls, r.paused && !failing(r) && r.phase !== 'Degraded' ? 'Paused' : phase));
     h.appendChild(el('span', 'summary mono', r.summary));
     if (r.revision) h.appendChild(el('span', 'quiet', 'revision ' + r.revision));
     return h;
@@ -468,14 +494,35 @@
     return box;
   }
 
+  // How the gate ended, in words for "As read …": a state this page does
+  // not know reads as "before the gate ended".
+  var ENDED = {
+    passed: 'when the gate passed',
+    failed: 'when the gate failed',
+    expired: 'before the gate expired',
+    cancelled: 'before the gate was cancelled'
+  };
+  var ENDED_SHORT = {
+    passed: 'The gate passed.',
+    failed: 'The gate failed.',
+    expired: 'The gate expired.',
+    cancelled: 'The gate was cancelled.'
+  };
+
   function foot(d, r) {
     var f = el('div', 'foot');
     var when;
+    var gate = d.gate && typeof d.gate.state === 'string' ? d.gate.state : '';
+    var known = Object.prototype.hasOwnProperty.call(ENDED, gate);
     if (d.source === 'snapshot') {
-      var how = d.final ? (d.gate.state === 'passed' ? 'when the gate passed' : 'when the gate failed') : 'before the gate ended';
+      // A snapshot the plugin kept as it answered says how; one kept
+      // before the gate ended some other way says only that.
+      var how = d.final && known ? ENDED[gate]
+        : known && gate !== 'passed' && gate !== 'failed' ? ENDED[gate]
+        : 'before the gate ended';
       when = 'As read ' + how + (d.taken_at ? ', ' + clock(d.taken_at) : '') + '.';
     } else if (d.source === 'none') {
-      when = 'The gate has ended.';
+      when = known ? ENDED_SHORT[gate] : 'The gate has ended.';
     } else {
       when = d.taken_at ? 'Read at ' + clock(d.taken_at) + '.' : '';
     }
