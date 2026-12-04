@@ -169,6 +169,76 @@ async fn it_fails_when_argo_reports_the_spec_invalid() {
     );
 }
 
+/// Revision 14's template with a status Argo has not written for it (it
+/// describes generation 13), and an `InvalidSpec` condition.
+fn invalid_unread(generation: i64) -> serde_json::Value {
+    let mut r = canary();
+    set(&mut r, "/metadata/generation", json!(generation));
+    set(&mut r, "/status/observedGeneration", json!("13"));
+    set(
+        &mut r,
+        "/status/conditions",
+        json!([{
+            "type": "InvalidSpec",
+            "status": "True",
+            "reason": "InvalidSpec",
+            "message": "The Rollout \"payments-api\" is invalid: spec.strategy.canary.steps[1].pause.duration: Invalid value"
+        }]),
+    );
+    r
+}
+
+#[tokio::test]
+async fn an_invalid_spec_argo_has_not_read_fails_on_the_second_pass_in_a_row() {
+    let w = World::new().await;
+    w.kube.put_rollout(invalid_unread(14));
+    w.wait();
+
+    let first = w.pass().await;
+    assert_eq!(first.waiting.len(), 1, "{first:?}");
+    assert!(
+        w.answers().is_empty(),
+        "one pass may see a condition left from the earlier generation"
+    );
+    assert_eq!(
+        w.notes(),
+        [format!(
+            "waiting for Argo Rollouts to read the new pod template of `{NS}/{NAME}`; \
+             it reports the spec invalid"
+        )]
+    );
+
+    let second = w.pass().await;
+    assert_eq!(second.failed.len(), 1, "{second:?}");
+    assert_eq!(
+        w.answers()[0].1["reason"],
+        format!(
+            "Rollout `{NS}/{NAME}` has an invalid spec: The Rollout \"payments-api\" is invalid: \
+             spec.strategy.canary.steps[1].pause.duration: Invalid value"
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_invalid_spec_seen_at_two_generations_or_with_a_pass_between_waits() {
+    let w = World::new().await;
+    w.kube.put_rollout(invalid_unread(14));
+    w.wait();
+    w.pass().await;
+    // A new generation since: its first pass only.
+    w.kube.put_rollout(invalid_unread(15));
+    let report = w.pass().await;
+    assert_eq!(report.waiting.len(), 1, "{report:?}");
+    // Argo read it and cleared the condition, then a later pass sees it
+    // again: not two in a row.
+    w.kube.put_rollout(canary());
+    w.pass().await;
+    w.kube.put_rollout(invalid_unread(15));
+    let report = w.pass().await;
+    assert_eq!(report.waiting.len(), 1, "{report:?}");
+    assert!(w.answers().is_empty(), "{:?}", w.answers());
+}
+
 #[tokio::test]
 async fn a_fail_reason_is_cut_to_what_the_gate_api_takes() {
     let w = World::new().await;
