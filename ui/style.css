@@ -3,6 +3,12 @@
    token is absent the page falls back to the browser's system colours, never
    a colour of its own.
 
+   Text uses Scarab's text styles only: Label (Inter 600 13.5px), Body
+   (Inter 400 13.5px) and Mono (JetBrains Mono 500 12.5px). Spacing uses
+   the Argo CD panel's values (16/20 px page padding, 20 px between groups,
+   10/12 px inside boxes and cells), so the two panels read alike on a Run
+   page.
+
    A frame may load fonts only from its own path, so the page serves the
    web UI's Inter and JetBrains Mono itself (fonts/, SIL Open Font License
    1.1). */
@@ -47,91 +53,113 @@
   --on-fill: var(--badge-ink, Canvas);
   --ui: var(--font-ui, "Inter", system-ui, sans-serif);
   --mono: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
+  /* The text styles, until Scarab's own arrive with the theme. */
+  --t-body: 400 13.5px/1.5 var(--ui);
+  --t-label: 600 13.5px/1.5 var(--ui);
+  --t-mono: 500 12.5px/1.5 var(--mono);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
-body { font: 400 13.5px/1.5 var(--ui); }
-main { padding: 12px 14px 14px; }
+body { font: var(--t-body); }
+main { padding: 16px 20px 20px; }
 p { margin: 0; }
 .quiet { color: var(--quiet); }
-.mono { font-family: var(--mono); font-size: 12.5px; }
-.notice { border: 1px solid var(--hold); border-radius: 5px; padding: 6px 10px; margin: 0 0 10px; color: var(--second); }
+.mono { font: var(--t-mono); }
+.notice { border: 1px solid var(--hold); border-radius: 5px; padding: 10px 12px; margin: 0 0 20px; color: var(--second); }
 .notice.bad { border-color: var(--bad); }
-.notice b { color: var(--fg); }
+.notice b { font: var(--t-label); color: var(--fg); }
 
-/* head line */
-.head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 6px; }
-.pill { font: 600 11.5px/1 var(--ui); padding: 4px 8px; border-radius: 99px; color: var(--on-fill); white-space: nowrap; background: var(--busy); }
+/* The head row: the phase, the summary, the revision. */
+.head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.pill { font: var(--t-mono); padding: 1px 8px; border: 1px solid transparent; border-radius: 99px; color: var(--on-fill); white-space: nowrap; background: var(--busy); }
 .pill.ok { background: var(--good); }
 .pill.bad { background: var(--bad); }
-.pill.hold { background: transparent; color: var(--hold); border: 1px solid var(--hold); padding: 3px 7px; }
+.pill.hold { background: transparent; color: var(--hold); border-color: var(--hold); }
 .summary { color: var(--second); }
-.message { border-left: 2px solid var(--line); padding: 2px 0 2px 8px; margin: 4px 0 8px; color: var(--second); overflow-wrap: anywhere; }
+.message { border-left: 2px solid var(--line); padding: 0 0 0 8px; margin: 8px 0 0; color: var(--second); overflow-wrap: anywhere; }
 .message.bad { border-left-color: var(--bad); color: var(--fg); }
 
-/* traffic split */
-.dial { position: relative; padding: 24px 0 28px; }
-.rail { position: relative; margin: 0 18px 0 12px; }
+/* The step line above the split bar names the current step, in Label; the
+   other lines of this class (a Degraded wait, an image not yet in the
+   template) stay Body. */
+.stepline { margin: 20px 0 0; color: var(--second); }
+.stepline:has(+ .dial) { font: var(--t-label); color: var(--fg); }
+
+/* The traffic split. Marks above the bar and percentages under it: done in
+   the second colour, the current one in copper, the ones not reached muted.
+   Mono has one weight, so colour alone tells them apart. */
+.dial { position: relative; padding: 24px 0; margin-top: 8px; }
+.rail { position: relative; margin: 0 20px 0 12px; }
 .track { position: relative; height: 32px; border-radius: 7px; overflow: hidden; background: var(--chrome); border: 1px solid var(--line); }
 .seg { position: absolute; top: 0; bottom: 0; transition: width .6s ease-out; }
 .seg.new { left: 0; background: var(--good); }
 .seg.new.bad { background: var(--bad); opacity: .35; }
 .seg.old { right: 0; background: var(--quiet); opacity: .55; }
-.seglbl { position: absolute; top: 50%; transform: translateY(-50%); font: 600 12px/1 var(--ui); color: var(--on-fill); white-space: nowrap; pointer-events: none; }
-.tick { position: absolute; top: 33px; width: 1px; height: 6px; background: var(--line); }
-.ticklbl { position: absolute; top: 40px; transform: translateX(-50%); font: 500 11.5px/1.2 var(--mono); color: var(--quiet); white-space: nowrap; }
+.seglbl { position: absolute; top: 50%; transform: translateY(-50%); font: var(--t-mono); color: var(--on-fill); white-space: nowrap; pointer-events: none; }
+.tick { position: absolute; top: 32px; width: 1px; height: 4px; background: var(--line); }
+.ticklbl { position: absolute; top: 36px; transform: translateX(-50%); font: var(--t-mono); color: var(--quiet); white-space: nowrap; }
 .ticklbl.reached { color: var(--fg); }
-.mark { position: absolute; top: -22px; transform: translateX(-50%); font: 500 11px/1.4 var(--mono); color: var(--quiet); white-space: nowrap; }
+.mark { position: absolute; top: -24px; transform: translateX(-50%); font: var(--t-mono); color: var(--quiet); white-space: nowrap; }
 .mark.done { color: var(--second); }
-.mark.cur { color: var(--hold); font-weight: 500; }
-.stepline { margin: 0 0 4px; color: var(--second); }
+.mark.cur { color: var(--hold); }
 
-/* blue-green */
-.bg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 10px; }
-.slot { border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; min-width: 0; }
+/* Blue-green: the active slot's title in Label, the preview's in Body. */
+.bg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 20px 0 0; }
+.slot { border: 1px solid var(--line); border-radius: 5px; padding: 10px 12px; min-width: 0; }
 .slot.live { border-color: var(--good); }
-.slot b { font-weight: 600; }
+.slot b { font: var(--t-body); }
+.slot.live b { font: var(--t-label); }
 .slot .mono { overflow-wrap: anywhere; color: var(--second); }
 
-/* analysis checks */
-.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin-top: 6px; }
-.check { border: 1px solid var(--line-soft); border-radius: 5px; padding: 7px 9px; min-width: 0; }
+/* Section heads in Body, muted, as the Argo CD panel's column heads. */
+.section { color: var(--quiet); margin: 20px 0 8px; }
+
+/* Analysis checks: a check's name in Body; a running check's or a failed
+   one's in Label. */
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.check { border: 1px solid var(--line-soft); border-radius: 5px; padding: 10px 12px; min-width: 0; }
 .check .h { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-.check .h b { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.check .h .v { font-family: var(--mono); font-size: 12px; color: var(--second); white-space: nowrap; }
+.check .h b { font: var(--t-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check.bad .h b, .check:has(.dot.busy) .h b { font: var(--t-label); }
+.check .h .v { font: var(--t-mono); color: var(--second); white-space: nowrap; }
 .check.bad .h .v { color: var(--bad); }
 .check svg { display: block; width: 100%; height: auto; margin-top: 4px; }
-.check .cond { font-family: var(--mono); font-size: 11.5px; color: var(--quiet); overflow-wrap: anywhere; }
+.check .cond { font: var(--t-mono); color: var(--quiet); overflow-wrap: anywhere; }
 .thr { stroke: var(--hold); stroke-dasharray: 3 3; stroke-width: 1; }
 .ln { fill: none; stroke: var(--good); stroke-width: 1.6; }
 .check.bad .ln { stroke: var(--bad); }
 .pt { fill: var(--good); }
 .pt.bad { fill: var(--bad); }
 .pt.other { fill: var(--quiet); }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--quiet); margin-right: 6px; vertical-align: 0; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--quiet); margin-right: 8px; vertical-align: 0; }
 .dot.ok { background: var(--good); }
 .dot.bad { background: var(--bad); }
 .dot.busy { background: var(--busy); }
-.section { font: 600 12px/1.4 var(--ui); color: var(--second); margin: 12px 0 2px; }
 
-/* revisions */
-.revs { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 2px; table-layout: fixed; }
-.revs td { padding: 3px 6px 3px 0; border-top: 1px solid var(--line-soft); vertical-align: top; }
-.revs td.img { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; color: var(--second); }
-.revs td.n { width: 64px; white-space: nowrap; }
-.revs td.r { width: 72px; white-space: nowrap; color: var(--quiet); }
-.revs td.p { width: 52px; white-space: nowrap; text-align: right; color: var(--quiet); }
+/* Revisions: a bordered table with no gap between columns, so the row lines
+   run through. */
+.revs { width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid var(--line); border-radius: 5px; table-layout: fixed; }
+.revs td { padding: 10px 12px; border-top: 1px solid var(--line-soft); vertical-align: top; }
+.revs tr:first-child td { border-top: 0; }
+.revs td.img { font: var(--t-mono); overflow-wrap: anywhere; color: var(--second); }
+.revs td.n { width: 80px; white-space: nowrap; }
+.revs td.r { width: 88px; white-space: nowrap; color: var(--quiet); }
+.revs td.p { width: 72px; white-space: nowrap; text-align: right; color: var(--quiet); }
 
-/* foot */
-.foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; border-top: 1px solid var(--line-soft); margin-top: 12px; padding-top: 8px; color: var(--quiet); font-size: 12px; }
-.link { border: 0; background: none; padding: 0; font: inherit; color: var(--link); cursor: pointer; }
+.foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 16px; border-top: 1px solid var(--line-soft); margin-top: 20px; padding-top: 12px; color: var(--quiet); }
+.link { border: 0; background: none; padding: 0; font: inherit; color: var(--link); cursor: pointer; white-space: nowrap; }
 .link:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 3px; }
 
 @media (max-width: 480px) {
-  main { padding: 10px; }
+  main { padding: 14px 16px 16px; }
   .mark .t { display: none; }
   .bg { grid-template-columns: 1fr; }
-  .revs td.r { width: 56px; }
+  /* A revision on two lines: number, role and Pods, then its images. */
+  .revs, .revs tbody { display: block; }
+  .revs tr { display: grid; grid-template-columns: max-content 1fr max-content; padding: 10px 0; }
+  .revs tr + tr { border-top: 1px solid var(--line-soft); }
+  .revs td { width: auto; padding: 0 12px; border-top: 0; }
+  .revs td.img { grid-column: 1 / -1; grid-row: 2; padding-top: 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .seg { transition: none; }
