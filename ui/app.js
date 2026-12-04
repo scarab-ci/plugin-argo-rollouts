@@ -320,8 +320,8 @@
       : r.phase === 'Healthy' ? 'pill ok'
       : r.phase === 'Degraded' || r.phase === 'Paused' || r.paused ? 'pill hold' : 'pill';
     h.appendChild(el('span', cls, r.paused && !failing(r) && r.phase !== 'Degraded' ? 'Paused' : phase));
-    h.appendChild(el('span', 'summary mono', r.summary));
-    if (r.revision) h.appendChild(el('span', 'quiet', 'revision ' + r.revision));
+    h.appendChild(facts('summary mono', r.summary));
+    if (r.revision) h.appendChild(el('span', 'quiet', 'revision\u00a0' + r.revision));
     return h;
   }
 
@@ -335,19 +335,37 @@
     return box;
   }
 
-  // An image reference that wraps only between its path segments
-  // (`ghcr.io/` `acme/` `payments-api:9f3c2e1`): each segment stays on one
-  // line, so a name never splits at its hyphen. A segment longer than
-  // LONG_SEGMENT characters may still wrap anywhere, so it never runs out
-  // of its box.
+  // A line of facts joined by " · " (the head's summary): each fact keeps
+  // to one line and carries the "·" after it, so a line breaks between
+  // facts, never inside one.
+  function facts(cls, text) {
+    var box = el('span', cls);
+    var items = String(text || '').split(' · ');
+    items.forEach(function (f, i) {
+      if (i) box.appendChild(document.createTextNode(' '));
+      box.appendChild(el('span', 'fact', i < items.length - 1 ? f + '\u00a0·' : f));
+    });
+    return box;
+  }
+
+  // An image reference that wraps only after a "/" or a ":"
+  // (`ghcr.io/` `acme/` `payments-api:` `9f3c2e1`), and only when it is
+  // wider than the line: it moves to the next line whole when it fits there
+  // (style.css .ref). Each segment stays on one line, so a name never splits
+  // at its hyphen. A segment longer than LONG_SEGMENT characters may still
+  // wrap anywhere, so it never runs out of its box. Every reference the page
+  // shows goes through here.
   var LONG_SEGMENT = 32;
   function imageRef(ref) {
     var span = el('span', 'ref');
-    var parts = String(ref).split('/');
-    parts.forEach(function (part, i) {
-      if (i) span.appendChild(document.createElement('wbr'));
-      var text = i < parts.length - 1 ? part + '/' : part;
-      span.appendChild(el('span', text.length > LONG_SEGMENT ? 'long' : null, text));
+    var text = String(ref), from = 0, parts = [];
+    for (var i = 0; i < text.length; i++) {
+      if (text[i] === '/' || text[i] === ':') { parts.push(text.slice(from, i + 1)); from = i + 1; }
+    }
+    if (from < text.length || !parts.length) parts.push(text.slice(from));
+    parts.forEach(function (part, n) {
+      if (n) span.appendChild(document.createElement('wbr'));
+      span.appendChild(el('span', part.length > LONG_SEGMENT ? 'long' : null, part));
     });
     return span;
   }
@@ -494,7 +512,7 @@
     function slot(title, hash, rev, live) {
       var s = el('div', 'slot' + (live ? ' live' : ''));
       s.appendChild(el('b', null, title));
-      s.appendChild(document.createTextNode(rev ? ' · revision ' + rev : ''));
+      s.appendChild(document.createTextNode(rev ? '\u00a0· revision\u00a0' + rev : ''));
       var images = (r.revisions || []).filter(function (v) { return v.pod_template_hash === hash; })[0];
       s.appendChild(images ? imageRefs('div', 'mono', images.images || [], hash || 'none') : el('div', 'mono', hash || 'none'));
       return s;
@@ -624,7 +642,7 @@
     } else if (d.source === 'none') {
       when = known ? ENDED_SHORT[gate] : 'The gate has ended.';
     } else {
-      when = d.taken_at ? 'Read at ' + clock(d.taken_at) + '.' : '';
+      when = d.taken_at ? 'Read at\u00a0' + clock(d.taken_at) + '.' : '';
     }
     f.appendChild(el('span', null, when));
     var path = linkRule.dashboardPath(state.links, r);

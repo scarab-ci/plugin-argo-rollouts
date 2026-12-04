@@ -65,9 +65,12 @@ main { padding: 16px 20px 20px; }
 p { margin: 0; }
 .quiet { color: var(--quiet); }
 .mono { font: var(--t-mono); }
-/* An image reference wraps only between its path segments (app.js
-   imageRef): a segment stays on one line, so a name never splits at its
-   hyphen; a segment too long for that may wrap anywhere. */
+/* An image reference wraps only after a "/" or a ":" (app.js imageRef), and
+   only when it is wider than the line: as a box no wider than the line, it
+   moves to the next line whole when it fits there. A segment stays on one
+   line, so a name never splits at its hyphen; a segment too long for that
+   may wrap anywhere. */
+.ref { display: inline-block; max-width: 100%; white-space: normal; }
 .ref > span { white-space: nowrap; }
 .ref > span.long { white-space: normal; overflow-wrap: anywhere; }
 .notice { border: 1px solid var(--hold); border-radius: 5px; padding: 10px 12px; margin: 0 0 20px; color: var(--second); }
@@ -81,6 +84,9 @@ p { margin: 0; }
 .pill.bad { background: var(--bad); }
 .pill.hold { background: transparent; color: var(--hold); border-color: var(--hold); }
 .summary { color: var(--second); }
+/* A fact of the summary (app.js facts()): on one line unless it is wider
+   than the line. */
+.fact { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .message { border-left: 2px solid var(--line); padding: 0 0 0 8px; margin: 8px 0 0; color: var(--second); overflow-wrap: anywhere; }
 .message.bad { border-left-color: var(--bad); color: var(--fg); }
 
