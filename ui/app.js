@@ -315,10 +315,42 @@
   function waitingForImage(r) {
     var box = el('div', 'stepline');
     box.appendChild(document.createTextNode('The Rollout does not carry '));
-    box.appendChild(el('span', 'mono', r.image));
+    box.appendChild(imageRefs('span', 'mono', [r.image], ''));
     box.appendChild(document.createTextNode(' yet. Its pod template has '));
-    box.appendChild(el('span', 'mono', (r.template_images || []).join(', ') || 'no images'));
+    box.appendChild(imageRefs('span', 'mono', r.template_images || [], 'no images'));
     box.appendChild(document.createTextNode('.'));
+    return box;
+  }
+
+  // An image reference that wraps only between its path segments
+  // (`ghcr.io/` `acme/` `payments-api:9f3c2e1`): each segment stays on one
+  // line, so a name never splits at its hyphen. A segment longer than
+  // LONG_SEGMENT characters may still wrap anywhere, so it never runs out
+  // of its box.
+  var LONG_SEGMENT = 32;
+  function imageRef(ref) {
+    var span = el('span', 'ref');
+    var parts = String(ref).split('/');
+    parts.forEach(function (part, i) {
+      if (i) span.appendChild(document.createElement('wbr'));
+      var text = i < parts.length - 1 ? part + '/' : part;
+      span.appendChild(el('span', text.length > LONG_SEGMENT ? 'long' : null, text));
+    });
+    return span;
+  }
+
+  // `refs` as a comma-separated list of imageRef, or `empty` when there
+  // are none.
+  function imageRefs(tag, cls, refs, empty) {
+    var box = el(tag, cls);
+    if (!refs.length) {
+      box.textContent = empty;
+      return box;
+    }
+    refs.forEach(function (ref, i) {
+      if (i) box.appendChild(document.createTextNode(', '));
+      box.appendChild(imageRef(ref));
+    });
     return box;
   }
 
@@ -352,9 +384,10 @@
     var track = el('div', 'track');
     track.setAttribute('role', 'img');
     track.setAttribute('aria-label', weight + '% of traffic on revision ' + newRev + ', ' + (100 - weight) + '% on revision ' + oldRev);
-    var shown = r.aborted ? Math.max(weight, 12) : weight;
-    var segNew = el('div', 'seg new' + (r.aborted ? ' bad' : ''));
-    segNew.style.width = shown + '%';
+    // Aborted, the weight is 0: the bar shows all traffic on the stable
+    // revision, as its label says.
+    var segNew = el('div', 'seg new');
+    segNew.style.width = weight + '%';
     var segOld = el('div', 'seg old');
     segOld.style.width = (100 - weight) + '%';
     track.appendChild(segNew);
@@ -450,7 +483,7 @@
       s.appendChild(el('b', null, title));
       s.appendChild(document.createTextNode(rev ? ' · revision ' + rev : ''));
       var images = (r.revisions || []).filter(function (v) { return v.pod_template_hash === hash; })[0];
-      s.appendChild(el('div', 'mono', images ? images.images.join(', ') : hash || 'none'));
+      s.appendChild(images ? imageRefs('div', 'mono', images.images || [], hash || 'none') : el('div', 'mono', hash || 'none'));
       return s;
     }
     box.appendChild(slot('Active (takes traffic)', bg.active_hash, bg.active_revision, true));
@@ -539,7 +572,7 @@
       var tr = el('tr');
       tr.appendChild(el('td', 'n', v.revision ? 'rev ' + v.revision : v.pod_template_hash));
       tr.appendChild(el('td', 'r', v.role));
-      tr.appendChild(el('td', 'img', (v.images || []).join(', ')));
+      tr.appendChild(imageRefs('td', 'img', v.images || [], ''));
       tr.appendChild(el('td', 'p', v.ready_replicas + '/' + v.replicas));
       tr.title = 'pods ready / pods';
       table.appendChild(tr);
