@@ -1,0 +1,74 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "ReplicaSetList",
+  "metadata": { "resourceVersion": "88240" },
+  "items": [
+    {
+      "metadata": {
+        "name": "payments-api-5d7f9c8b6f",
+        "namespace": "payments",
+        "labels": { "app": "payments-api", "rollouts-pod-template-hash": "5d7f9c8b6f" },
+        "annotations": { "rollout.argoproj.io/revision": "13" },
+        "ownerReferences": [{ "apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "payments-api", "uid": "3f0c", "controller": true }]
+      },
+      "spec": {
+        "replicas": 4,
+        "selector": { "matchLabels": { "app": "payments-api", "rollouts-pod-template-hash": "5d7f9c8b6f" } },
+        "template": {
+          "metadata": { "labels": { "app": "payments-api", "rollouts-pod-template-hash": "5d7f9c8b6f" } },
+          "spec": { "containers": [{ "name": "api", "image": "ghcr.io/acme/payments-api:b81d0a2" }] }
+        }
+      },
+      "status": { "replicas": 4, "readyReplicas": 4, "availableReplicas": 4 }
+    },
+    {
+      "metadata": {
+        "name": "payments-api-7c9e1a5b4d",
+        "namespace": "payments",
+        "labels": { "app": "payments-api", "rollouts-pod-template-hash": "7c9e1a5b4d" },
+        "annotations": { "rollout.argoproj.io/revision": "14" },
+        "ownerReferences": [{ "apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "payments-api", "uid": "3f0c", "controller": true }]
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": { "matchLabels": { "app": "payments-api", "rollouts-pod-template-hash": "7c9e1a5b4d" } },
+        "template": {
+          "metadata": { "labels": { "app": "payments-api", "rollouts-pod-template-hash": "7c9e1a5b4d" } },
+          "spec": {
+            "containers": [{ "name": "api", "image": "ghcr.io/acme/payments-api:9f3c2e1" }],
+            "initContainers": [{ "name": "migrate", "image": "ghcr.io/acme/payments-migrate:9f3c2e1" }]
+          }
+        }
+      },
+      "status": { "replicas": 1, "readyReplicas": 1, "availableReplicas": 1 }
+    },
+    {
+      "metadata": {
+        "name": "payments-api-4a1b2c3d4e",
+        "namespace": "payments",
+        "labels": { "app": "payments-api", "rollouts-pod-template-hash": "4a1b2c3d4e" },
+        "annotations": { "rollout.argoproj.io/revision": "12" },
+        "ownerReferences": [{ "apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "payments-api", "uid": "3f0c", "controller": true }]
+      },
+      "spec": {
+        "replicas": 0,
+        "template": { "spec": { "containers": [{ "name": "api", "image": "ghcr.io/acme/payments-api:0c4e7d1" }] } }
+      },
+      "status": { "replicas": 0 }
+    },
+    {
+      "metadata": {
+        "name": "payments-worker-6f6f6f6f6f",
+        "namespace": "payments",
+        "labels": { "app": "payments-api", "rollouts-pod-template-hash": "6f6f6f6f6f" },
+        "annotations": { "rollout.argoproj.io/revision": "99" },
+        "ownerReferences": [{ "apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "payments-worker", "uid": "9a9a" }]
+      },
+      "spec": {
+        "replicas": 2,
+        "template": { "spec": { "containers": [{ "name": "worker", "image": "ghcr.io/acme/payments-worker:1" }] } }
+      },
+      "status": { "replicas": 2, "readyReplicas": 2 }
+    }
+  ]
+}
