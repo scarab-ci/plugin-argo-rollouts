@@ -1,0 +1,74 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AnalysisRunList",
+  "metadata": { "resourceVersion": "88245" },
+  "items": [
+    {
+      "metadata": {
+        "name": "payments-api-7c9e1a5b4d-14-3",
+        "namespace": "payments",
+        "creationTimestamp": "2026-12-04T10:02:11Z",
+        "labels": { "rollout-type": "Step", "rollouts-pod-template-hash": "7c9e1a5b4d", "step-index": "3" },
+        "annotations": { "rollout.argoproj.io/revision": "14" },
+        "ownerReferences": [{ "apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "payments-api", "uid": "3f0c", "controller": true }]
+      },
+      "spec": {
+        "metrics": [
+          {
+            "name": "success-rate",
+            "interval": "1m",
+            "count": 5,
+            "successCondition": "result[0] >= 0.99",
+            "failureLimit": 1,
+            "provider": { "prometheus": { "address": "http://prometheus.monitoring:9090", "query": "sum(rate(http_requests_total{code!~\"5..\"}[1m])) / sum(rate(http_requests_total[1m]))" } }
+          },
+          {
+            "name": "p95-latency",
+            "interval": "1m",
+            "count": "5",
+            "successCondition": "result[0] <= 300",
+            "provider": { "prometheus": { "address": "http://prometheus.monitoring:9090", "query": "histogram_quantile(0.95, ...)" } }
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "startedAt": "2026-12-04T10:02:11Z",
+        "metricResults": [
+          {
+            "name": "success-rate",
+            "phase": "Running",
+            "count": 3,
+            "successful": 3,
+            "measurements": [
+              { "phase": "Successful", "value": "[0.997]", "startedAt": "2026-12-04T10:02:11Z", "finishedAt": "2026-12-04T10:02:11Z" },
+              { "phase": "Successful", "value": "[0.996]", "startedAt": "2026-12-04T10:03:11Z", "finishedAt": "2026-12-04T10:03:11Z" },
+              { "phase": "Successful", "value": "[0.998]", "startedAt": "2026-12-04T10:04:11Z", "finishedAt": "2026-12-04T10:04:11Z" }
+            ]
+          },
+          {
+            "name": "p95-latency",
+            "phase": "Running",
+            "count": 3,
+            "successful": 3,
+            "measurements": [
+              { "phase": "Successful", "value": "[204]", "finishedAt": "2026-12-04T10:02:11Z" },
+              { "phase": "Successful", "value": "[212]", "finishedAt": "2026-12-04T10:03:11Z" },
+              { "phase": "Successful", "value": "[198]", "finishedAt": "2026-12-04T10:04:11Z" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "payments-worker-6f6f6f6f6f-99-1",
+        "namespace": "payments",
+        "labels": { "rollout-type": "Step", "rollouts-pod-template-hash": "7c9e1a5b4d", "step-index": "1" },
+        "ownerReferences": [{ "apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "payments-worker", "uid": "9a9a" }]
+      },
+      "spec": { "metrics": [{ "name": "other-rollouts-metric" }] },
+      "status": { "phase": "Successful" }
+    }
+  ]
+}

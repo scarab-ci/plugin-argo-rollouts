@@ -1,0 +1,67 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "Rollout",
+  "metadata": {
+    "name": "payments-api",
+    "namespace": "payments",
+    "generation": 14,
+    "resourceVersion": "88231",
+    "creationTimestamp": "2026-11-02T09:12:44Z",
+    "annotations": { "rollout.argoproj.io/revision": "14" },
+    "labels": { "app": "payments-api" }
+  },
+  "spec": {
+    "replicas": 5,
+    "revisionHistoryLimit": 3,
+    "selector": { "matchLabels": { "app": "payments-api" } },
+    "template": {
+      "metadata": { "labels": { "app": "payments-api" } },
+      "spec": {
+        "containers": [
+          { "name": "api", "image": "ghcr.io/acme/payments-api:9f3c2e1", "ports": [{ "containerPort": 8080 }] }
+        ],
+        "initContainers": [
+          { "name": "migrate", "image": "ghcr.io/acme/payments-migrate:9f3c2e1" }
+        ]
+      }
+    },
+    "strategy": {
+      "canary": {
+        "steps": [
+          { "setWeight": 5 },
+          { "pause": { "duration": "2m" } },
+          { "setWeight": 20 },
+          { "analysis": { "templates": [{ "templateName": "success-rate" }, { "templateName": "p95-latency" }] } },
+          { "pause": {} },
+          { "setWeight": 50 },
+          { "pause": { "duration": 300 } },
+          { "setWeight": 100 }
+        ]
+      }
+    }
+  },
+  "status": {
+    "observedGeneration": "14",
+    "phase": "Progressing",
+    "message": "more replicas need to be updated",
+    "currentPodHash": "7c9e1a5b4d",
+    "stableRS": "5d7f9c8b6f",
+    "currentStepIndex": 3,
+    "currentStepHash": "6b8d9c7f5",
+    "replicas": 5,
+    "updatedReplicas": 1,
+    "readyReplicas": 5,
+    "availableReplicas": 5,
+    "selector": "app=payments-api",
+    "canary": {
+      "currentStepAnalysisRunStatus": {
+        "name": "payments-api-7c9e1a5b4d-14-3",
+        "status": "Running"
+      }
+    },
+    "conditions": [
+      { "type": "Progressing", "status": "True", "reason": "ReplicaSetUpdated", "message": "ReplicaSet \"payments-api-7c9e1a5b4d\" is progressing." },
+      { "type": "Available", "status": "True", "reason": "AvailableReason", "message": "Rollout has minimum availability" }
+    ]
+  }
+}
