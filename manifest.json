@@ -1,0 +1,87 @@
+{
+  "plugin": "argo-rollouts",
+  "image": "ghcr.io/scarab-ci/plugin-argo-rollouts",
+  "capabilities": [
+    "use_connection",
+    "resolve_gates",
+    "contribute_ui"
+  ],
+  "connections": [
+    {
+      "name": "kubernetes",
+      "auth_schemes": [
+        "bearer"
+      ],
+      "read_rules": [
+        {
+          "method": "GET",
+          "path": "/version"
+        },
+        {
+          "method": "GET",
+          "path": "/apis/argoproj.io/v1alpha1/namespaces/*/rollouts/*"
+        },
+        {
+          "method": "GET",
+          "path": "/apis/argoproj.io/v1alpha1/namespaces/*/analysisruns",
+          "query": [
+            "labelSelector"
+          ]
+        },
+        {
+          "method": "GET",
+          "path": "/apis/argoproj.io/v1alpha1/namespaces/*/analysisruns/*"
+        },
+        {
+          "method": "GET",
+          "path": "/apis/apps/v1/namespaces/*/replicasets",
+          "query": [
+            "labelSelector"
+          ]
+        }
+      ]
+    }
+  ],
+  "config_keys": [
+    "ROLLOUTS_DASHBOARD_URL"
+  ],
+  "gates": {
+    "wait-rollout": {
+      "description": "Pass when the Argo Rollout runs the given image as its stable revision and Argo reports it Healthy; fail when Argo aborts the update or reports the Rollout Degraded.",
+      "interface": {
+        "inputs": [
+          {
+            "name": "namespace",
+            "type": "string",
+            "description": "The Kubernetes namespace of the Rollout."
+          },
+          {
+            "name": "rollout",
+            "type": "string",
+            "description": "The Rollout's name."
+          },
+          {
+            "name": "image",
+            "type": "string",
+            "description": "An image reference the Rollout's pod template must carry, as written in its manifest."
+          }
+        ],
+        "outputs": [
+          {
+            "name": "revision",
+            "type": "string",
+            "description": "The Rollout's revision number (its rollout.argoproj.io/revision annotation) once that revision is stable and Healthy."
+          }
+        ]
+      }
+    }
+  },
+  "ui": [
+    {
+      "point": "step_panel",
+      "tier": "framed",
+      "entry": "step.html",
+      "height": 300
+    }
+  ]
+}

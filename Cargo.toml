@@ -1,0 +1,63 @@
+[package]
+name = "scarab-plugin-argo-rollouts"
+edition = "2021"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+
+# The Argo Rollouts plugin: one gate, `wait-rollout`, and a framed page on
+# the Run page below that gate's step. It reads the Kubernetes API (the
+# Rollout, its AnalysisRuns and ReplicaSets) through the CredentialBroker's
+# read proxy, under the read rules `manifest.json` declares.
+#
+# It depends on NO `scarab-*` crate outside `[dev-dependencies]`. Everything
+# it knows about Scarab is the broker's HTTP contract, the gate API and the
+# frame context header, spelled out again here in its own types. The routes
+# it calls are listed in tests/fixtures/broker_routes.json;
+# tests/broker_routes.rs checks the plugin calls nothing else.
+#
+# `manifest.json` is what an org admin installs it with; it is the authority
+# on what this plugin may read and where it shows its page.
+
+# Its own workspace: the directory may sit inside another Cargo workspace's
+# tree (a scratch checkout under scarab's `.workspaces/`), and without this
+# table Cargo would treat it as an unlisted member of that one.
+[workspace]
+
+[lib]
+name = "scarab_plugin_argo_rollouts"
+path = "src/lib.rs"
+
+[[bin]]
+name = "scarab-plugin-argo-rollouts"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "fs"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+tracing = { version = "0.1" }
+# A binary has to install a subscriber or its logs go nowhere. Kept to the
+# fmt/env-filter/json layer the server uses, so plugin and server logs read
+# alike.
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# The gate pass reads several Rollouts at once (`buffer_unordered`).
+futures = { version = "0.3" }
+# The page's HTTP server on the endpoint port: core forwards `/ui/*` to it.
+# hyper is already in the tree through reqwest; axum is the thin router over
+# it, the same one the tests' fakes use.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+# The frame context header is base64url JSON.
+base64 = { version = "0.22" }
+
+[dev-dependencies]
+# The tests run the plugin against a fake broker (tests/support/fake_broker.rs)
+# in front of a fake Kubernetes API, both in process: no cluster, no network.
+# `scarab-plugin` is the one core crate: the manifest types and the read-rule
+# matcher core's broker uses, so the fake applies `manifest.json` as core
+# does. Test-only: none of it is linked into the plugin binary.
+#
+# A path dependency on a scarab checkout until a scarab release carries the
+# manifest's `ui` field; then a `git` + `tag` dependency, as plugin-argocd has.
+scarab-plugin = { path = "../framed/crates/scarab-plugin" }
+tower = { version = "0.5", features = ["util"] }
