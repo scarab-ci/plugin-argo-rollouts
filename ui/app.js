@@ -330,8 +330,7 @@
     box.appendChild(document.createTextNode('The Rollout does not carry '));
     box.appendChild(imageRefs('span', 'mono', [r.image], ''));
     box.appendChild(document.createTextNode(' yet. Its pod template has '));
-    box.appendChild(imageRefs('span', 'mono', r.template_images || [], 'no images'));
-    box.appendChild(document.createTextNode('.'));
+    box.appendChild(imageRefs('span', 'mono', r.template_images || [], 'no images', '.'));
     return box;
   }
 
@@ -354,9 +353,10 @@
   // (style.css .ref). Each segment stays on one line, so a name never splits
   // at its hyphen. A segment longer than LONG_SEGMENT characters may still
   // wrap anywhere, so it never runs out of its box. Every reference the page
-  // shows goes through here.
+  // shows goes through here. `after` (a "," or a ".") is part of the box, so
+  // it never starts a line of its own.
   var LONG_SEGMENT = 32;
-  function imageRef(ref) {
+  function imageRef(ref, after) {
     var span = el('span', 'ref');
     var text = String(ref), from = 0, parts = [];
     for (var i = 0; i < text.length; i++) {
@@ -367,20 +367,21 @@
       if (n) span.appendChild(document.createElement('wbr'));
       span.appendChild(el('span', part.length > LONG_SEGMENT ? 'long' : null, part));
     });
+    if (after) span.appendChild(el('span', null, after));
     return span;
   }
 
   // `refs` as a comma-separated list of imageRef, or `empty` when there
-  // are none.
-  function imageRefs(tag, cls, refs, empty) {
+  // are none; `end` is the punctuation after the list.
+  function imageRefs(tag, cls, refs, empty, end) {
     var box = el(tag, cls);
     if (!refs.length) {
-      box.textContent = empty;
+      box.textContent = empty + (end || '');
       return box;
     }
     refs.forEach(function (ref, i) {
-      if (i) box.appendChild(document.createTextNode(', '));
-      box.appendChild(imageRef(ref));
+      if (i) box.appendChild(document.createTextNode(' '));
+      box.appendChild(imageRef(ref, i < refs.length - 1 ? ',' : end));
     });
     return box;
   }
@@ -398,7 +399,16 @@
     var i = typeof r.current_step_index === 'number' ? r.current_step_index : 0;
     if (!steps.length) return el('p', 'stepline', 'This Rollout has no canary steps.');
     if (i >= steps.length) return el('p', 'stepline', 'All ' + steps.length + ' steps done.');
-    return el('p', 'stepline', 'Step ' + (i + 1) + ' of ' + steps.length + ': ' + stepText(steps[i]) + '.');
+    return words(el('p', 'stepline'), 'Step ' + (i + 1) + ' of ' + steps.length + ': ' + stepText(steps[i]) + '.');
+  }
+
+  // `text` into `box`, with each word that has a "-" (an analysis template's
+  // name) kept on one line, so a name never splits at its hyphen.
+  function words(box, text) {
+    String(text).split(/( +)/).forEach(function (w) {
+      box.appendChild(w.indexOf('-') >= 0 ? el('span', 'word', w) : document.createTextNode(w));
+    });
+    return box;
   }
 
   // The split bar: the new revision from the left, the stable one on the
