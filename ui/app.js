@@ -7,12 +7,14 @@
 //   :root), the step's gate state and the token the data call needs.
 // - It calls api/data with that token. While the gate is open it calls
 //   again every 5 s; once the gate has ended the plugin answers the
-//   snapshot it kept, and the page stops calling.
+//   snapshot it kept, and the page stops calling. A call for an ended gate
+//   that fails is tried again 5 s later, then 10 s, 20 s, 40 s and every
+//   60 s.
 // - A 401 means Scarab refused the token (it ran out, or the viewer's login
 //   did): it keeps the last data, posts scarab:token-refused to the parent
-//   (at most once in 10 s) and waits for the next scarab:context, which
-//   carries a new one. Any other failure shows "plugin unreachable" over the
-//   last data.
+//   (at most once in 10 s; a refusal inside those 10 s posts when they
+//   end) and waits for the next scarab:context, which carries a new one.
+//   Any other failure shows "plugin unreachable" over the last data.
 // - The gate states it reads are open, passed, failed, expired and
 //   cancelled; any other is shown as ended, in neutral words.
 // - It reports its height (scarab:resize) and asks the parent to open the
@@ -21,6 +23,7 @@
   'use strict';
 
   var POLL_MS = 5000;
+  var RETRY_MAX_MS = 60000;
   var REFUSED_GAP_MS = 10000;
   var root = document.getElementById('root');
   var view = document.getElementById('view');
@@ -36,7 +39,10 @@
     needToken: false,   // a 401: wait for the next context
     unreachable: false,
     lastHeight: 0,
+    retryMs: 0,         // the wait before an ended gate's failed call is tried again
     refusedAt: 0,       // when scarab:token-refused was last posted
+    refusedTimer: null, // a post held until REFUSED_GAP_MS has passed
+    fits: [],           // [label, segment] pairs of the split bar
     themed: []          // the token names applied, so a later context can drop one
   };
 
@@ -86,11 +92,21 @@
     state.themed = applied;
   }
 
-  // The parent mints a new token on this; never more than once in 10 s.
+  // The parent mints a new token on this; never more than once in 10 s. A
+  // refusal inside the 10 s posts when they end, if no new token has come
+  // by then.
   function tokenRefused() {
-    var now = Date.now();
-    if (state.refusedAt && now - state.refusedAt < REFUSED_GAP_MS) return;
-    state.refusedAt = now;
+    var wait = state.refusedAt ? state.refusedAt + REFUSED_GAP_MS - Date.now() : 0;
+    if (wait > 0) {
+      if (!state.refusedTimer) {
+        state.refusedTimer = setTimeout(function () {
+          state.refusedTimer = null;
+          if (state.needToken) tokenRefused();
+        }, wait);
+      }
+      return;
+    }
+    state.refusedAt = Date.now();
     send({ type: 'scarab:token-refused' });
   }
 
@@ -111,7 +127,15 @@
   function schedule() {
     clearTimeout(state.timer);
     state.timer = null;
-    if (gateOpen() && !state.needToken) state.timer = setTimeout(load, POLL_MS);
+    if (state.needToken) return;
+    if (gateOpen()) {
+      state.timer = setTimeout(load, POLL_MS);
+    } else if (state.unreachable) {
+      // An ended gate is read once; a call that failed is tried again, each
+      // wait twice the last, up to 60 s.
+      state.retryMs = state.retryMs ? Math.min(state.retryMs * 2, RETRY_MAX_MS) : POLL_MS;
+      state.timer = setTimeout(load, state.retryMs);
+    }
   }
 
   function load() {
@@ -153,11 +177,13 @@
       });
     }).then(function (body) {
       state.unreachable = false;
+      state.retryMs = 0;
       if (body) state.data = body;
       render();
     }, function (err) {
       if (err && (err.status === 404 || err.status === 400)) {
         state.unreachable = false;
+        state.retryMs = 0;
         state.data = null;
         renderNothing(err.status === 404 ? err.message : 'Scarab sent no usable context.');
       } else {
@@ -224,6 +250,7 @@
   function render() {
     var d = state.data;
     view.textContent = '';
+    state.fits = [];
     if (!d) return renderNothing('Loading the Rollout.');
     var r = d.rollout;
     if (!r) {
@@ -347,11 +374,12 @@
     }
     rail.appendChild(track);
     // A label shows only where it fits inside its segment; the bar's
-    // aria-label and the ticks still say the split.
+    // aria-label and the ticks still say the split. Measured again when the
+    // frame's width changes and when the fonts have loaded.
+    state.fits = fits;
     requestAnimationFrame(function () {
-      fits.forEach(function (p) {
-        if (p[0].getBoundingClientRect().width + 16 > p[1].getBoundingClientRect().width) p[0].style.display = 'none';
-      });
+      fitLabels();
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitLabels);
     });
 
     // ticks
@@ -399,6 +427,13 @@
     });
     wrap.appendChild(rail);
     return wrap;
+  }
+
+  function fitLabels() {
+    state.fits.forEach(function (p) {
+      p[0].style.display = '';
+      if (p[0].getBoundingClientRect().width + 16 > p[1].getBoundingClientRect().width) p[0].style.display = 'none';
+    });
   }
 
   function revisionOf(r, hash) {
@@ -559,11 +594,16 @@
   }
 
   // ------------------------------------------------------------ start
-  if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(reportHeight).observe(root);
-  } else {
-    window.addEventListener('resize', reportHeight);
+  function resized() {
+    fitLabels();
+    reportHeight();
   }
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(resized).observe(root);
+  } else {
+    window.addEventListener('resize', resized);
+  }
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', fitLabels);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && gateOpen() && !state.timer && !state.busy) load();
   });
