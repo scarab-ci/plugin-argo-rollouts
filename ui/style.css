@@ -43,15 +43,15 @@ p { margin: 0; }
 
 /* traffic split */
 .dial { position: relative; padding: 24px 0 28px; }
-.rail { position: relative; margin: 0 10px; }
+.rail { position: relative; margin: 0 18px 0 12px; }
 .track { position: relative; height: 32px; border-radius: 7px; overflow: hidden; background: var(--chrome); border: 1px solid var(--line); }
 .seg { position: absolute; top: 0; bottom: 0; transition: width .6s ease-out; }
 .seg.new { left: 0; background: var(--good); }
 .seg.new.bad { background: var(--bad); opacity: .35; }
 .seg.old { right: 0; background: var(--quiet); opacity: .55; }
 .seglbl { position: absolute; top: 50%; transform: translateY(-50%); font: 600 12px/1 var(--ui); color: var(--on-fill); white-space: nowrap; pointer-events: none; }
-.tick { position: absolute; top: -4px; width: 1px; height: 40px; background: var(--line); }
-.ticklbl { position: absolute; top: 38px; transform: translateX(-50%); font: 500 11.5px/1.2 var(--mono); color: var(--quiet); white-space: nowrap; }
+.tick { position: absolute; top: 33px; width: 1px; height: 6px; background: var(--line); }
+.ticklbl { position: absolute; top: 40px; transform: translateX(-50%); font: 500 11.5px/1.2 var(--mono); color: var(--quiet); white-space: nowrap; }
 .ticklbl.reached { color: var(--fg); }
 .mark { position: absolute; top: -22px; transform: translateX(-50%); font: 500 11px/1.4 var(--mono); color: var(--quiet); white-space: nowrap; }
 .mark.done { color: var(--second); }
