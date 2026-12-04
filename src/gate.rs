@@ -10,10 +10,11 @@
 //!   Healthy;
 //! - nothing until the Rollout's status describes that template (its
 //!   observed generation), so an earlier update's state is never read as
-//!   this one's; except that an `InvalidSpec` condition seen on two passes
-//!   in a row at the same unread generation fails the wait (Argo may never
-//!   read a spec it finds invalid, and one pass may see a condition left
-//!   from the earlier generation);
+//!   this one's; except that an `InvalidSpec` condition that has held for
+//!   [`INVALID_SPEC_GRACE`] at the same unread generation fails the wait
+//!   (Argo may never read a spec it finds invalid; a shorter wait could
+//!   fail a good deploy on a condition left from the earlier generation
+//!   while the controller is slow);
 //! - **fail**, with Argo's message, when Argo aborted the update
 //!   (`status.abort`, which a Failed or Error analysis sets) or reports the
 //!   spec invalid (an `InvalidSpec` condition);
@@ -42,7 +43,8 @@
 //! re-read for every request.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -70,6 +72,11 @@ const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const GATE_NOTE_MAX_BYTES: usize = 1024;
 /// The most a fail reason may hold (the server refuses a longer one).
 pub const GATE_REASON_MAX_BYTES: usize = 1024;
+/// How long an `InvalidSpec` condition must hold at a generation Argo has
+/// not read before the wait fails ([`judge`]'s `invalid_held`).
+pub const INVALID_SPEC_GRACE: Duration = Duration::from_secs(120);
+/// The time source of [`GateApi`]: `Instant::now`, or a test's own.
+pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 /// The most characters of an input a reason repeats.
 const MAX_ECHOED_CHARS: usize = 64;
 
@@ -200,8 +207,8 @@ fn invalid_spec_reason(r: &Rollout, name: &str) -> Option<String> {
 }
 
 /// Does `r` report its spec invalid at a generation Argo has not read?
-/// The generation, when it does. [`resolve_pass`] keeps it from one pass
-/// to the next for [`judge`]'s `invalid_last_pass`.
+/// The generation, when it does. [`resolve_pass`] keeps when each wait
+/// first saw it, for [`judge`]'s `invalid_held`.
 pub fn invalid_unread(r: &Rollout) -> Option<i64> {
     (!r.generation_observed() && r.invalid_spec().is_some()).then_some(r.metadata.generation)
 }
@@ -209,13 +216,13 @@ pub fn invalid_unread(r: &Rollout) -> Option<i64> {
 /// `wait-rollout` on one Rollout. A pure function of what the API said, so
 /// every rule is a table test. `replica_sets` is read only when
 /// [`needs_replica_sets`] says so; pass `&[]` otherwise.
-/// `invalid_last_pass`: the last pass saw the same [`invalid_unread`]
-/// generation.
+/// `invalid_held`: the same [`invalid_unread`] generation has been seen
+/// for at least [`INVALID_SPEC_GRACE`].
 pub fn judge(
     r: &Rollout,
     replica_sets: &[ReplicaSet],
     image: &str,
-    invalid_last_pass: bool,
+    invalid_held: bool,
 ) -> Judgement {
     let name = format!("{}/{}", r.metadata.namespace, r.metadata.name);
     let s = &r.status;
@@ -256,10 +263,11 @@ pub fn judge(
     }
     if !r.generation_observed() {
         // Argo may never read a spec it finds invalid, so the wait would
-        // last until its expiry. One pass is not enough to fail: the
-        // condition can be left from the earlier generation.
+        // last until its expiry. It fails only once the condition has held
+        // for INVALID_SPEC_GRACE: until Argo reads the new generation, the
+        // condition can be left from the earlier one.
         if let Some(reason) = invalid_spec_reason(r, &name) {
-            if invalid_last_pass {
+            if invalid_held {
                 return Judgement::Fail { reason };
             }
             return Judgement::Wait {
@@ -348,10 +356,12 @@ pub struct GateApi {
     /// The note last posted on each open wait, so a note is posted when it
     /// changes, not every pass.
     noted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
-    /// Each open wait whose Rollout the last pass saw report its spec
-    /// invalid at a generation Argo had not read, with that generation
-    /// ([`invalid_unread`]).
-    invalid_unread: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, i64>>>,
+    /// Each open wait whose Rollout reports its spec invalid at a
+    /// generation Argo has not read ([`invalid_unread`]): that generation,
+    /// and when a pass first saw it so.
+    invalid_unread:
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (i64, Instant)>>>,
+    clock: Clock,
 }
 
 impl GateApi {
@@ -377,7 +387,15 @@ impl GateApi {
             namespaces: Namespaces::any(),
             noted: Default::default(),
             invalid_unread: Default::default(),
+            clock: Arc::new(Instant::now),
         })
+    }
+
+    /// Read the time from `clock` (a test's own) instead of
+    /// `Instant::now`.
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Answer waits only on Rollouts in `namespaces`; a wait naming another
@@ -437,21 +455,30 @@ impl GateApi {
         sent.map(|_| ())
     }
 
-    /// Keep this pass's [`invalid_unread`] generation of `gate`'s Rollout
-    /// (or forget it, `None`), and say whether the last pass kept the same.
-    fn invalid_twice(&self, gate: &PendingGate, generation: Option<i64>) -> bool {
+    /// Note this pass's [`invalid_unread`] generation of `gate`'s Rollout
+    /// (or forget it, `None`), and say whether that generation has been
+    /// seen so for at least [`INVALID_SPEC_GRACE`]. A new generation
+    /// starts the time again.
+    fn invalid_held(&self, gate: &PendingGate, generation: Option<i64>) -> bool {
         let key = Self::note_key(gate);
+        let now = (self.clock)();
         let mut seen = self
             .invalid_unread
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        match generation {
-            Some(g) => seen.insert(key, g) == Some(g),
-            None => {
-                seen.remove(&key);
-                false
+        let Some(g) = generation else {
+            seen.remove(&key);
+            return false;
+        };
+        let kept = seen.get(&key).copied();
+        let since = match kept {
+            Some((kept, since)) if kept == g => since,
+            _ => {
+                seen.insert(key, (g, now));
+                now
             }
-        }
+        };
+        now.saturating_duration_since(since) >= INVALID_SPEC_GRACE
     }
 
     /// Forget the notes, and the invalid specs seen, of waits that are no
@@ -670,12 +697,12 @@ async fn resolve_one(
             Err(e) => return Outcome::Error(format!("reading ReplicaSets of `{name}`: {e}")),
         }
     }
-    let invalid_last_pass = api.invalid_twice(gate, invalid_unread(&rollout));
+    let invalid_held = api.invalid_held(gate, invalid_unread(&rollout));
     let verdict = judge(
         &rollout,
         replica_sets.as_deref().unwrap_or(&[]),
         &inputs.image,
-        invalid_last_pass,
+        invalid_held,
     );
     if let Judgement::Wait { why } = verdict {
         // A status line for the Run page: a note that cannot be posted

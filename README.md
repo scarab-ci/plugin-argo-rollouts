@@ -36,10 +36,12 @@ On each pass (every 15 s) the plugin reads the Rollout and decides:
 2. **Wait** until the Rollout's status describes that template
    (`status.observedGeneration` equals `metadata.generation`), so an earlier
    update's state is not read as this one's. One exception: an
-   `InvalidSpec` condition seen on two passes in a row at the same
+   `InvalidSpec` condition that has held for 2 minutes at the same unread
    generation fails the gate, since Argo may never read a spec it finds
-   invalid. One pass alone only notes it, as the condition can be left
-   from the earlier generation.
+   invalid. Until then the gate note says Argo reports the spec invalid:
+   the condition can be left from the earlier generation while the
+   controller has not caught up. A new generation starts the 2 minutes
+   again.
 3. **Fail** when `status.abort` is true. Argo sets it when an analysis ends
    Failed or Error, and when someone aborts the update.
 4. **Fail** when the Rollout has an `InvalidSpec` condition with status

@@ -2,7 +2,8 @@
 //! Rollout states the tests put it in, each the fixture
 //! `rollout-canary.json` with a few fields changed.
 
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -34,6 +35,8 @@ pub struct World {
     pub api: GateApi,
     pub snapshots: Snapshots,
     pub ui: UiState,
+    /// How far the gate API's clock is past its start ([`World::advance`]).
+    pub elapsed: Arc<Mutex<Duration>>,
 }
 
 impl World {
@@ -49,9 +52,13 @@ impl World {
         let (base, fb) = FakeBroker::start(&kube).await;
         let timeout = Duration::from_secs(5);
         let broker = Broker::new(&base, token_file("broker", "broker-token-1"), timeout).unwrap();
+        let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+        let start = Instant::now();
+        let clock_elapsed = elapsed.clone();
         let api = GateApi::new(&base, token_file("api", "api-token-1"), timeout)
             .unwrap()
-            .with_namespaces(namespaces.clone());
+            .with_namespaces(namespaces.clone())
+            .with_clock(Arc::new(move || start + *clock_elapsed.lock().unwrap()));
         let snapshots = Snapshots::in_memory();
         let ui = UiState::new(broker.clone(), snapshots.clone(), Some(DASHBOARD.into()))
             .with_namespaces(namespaces);
@@ -62,7 +69,13 @@ impl World {
             api,
             snapshots,
             ui,
+            elapsed,
         }
+    }
+
+    /// Move the gate API's clock on by `d`.
+    pub fn advance(&self, d: Duration) {
+        *self.elapsed.lock().unwrap() += d;
     }
 
     /// One open `wait-rollout` wait on the Rollout, at [`IMAGE`].
