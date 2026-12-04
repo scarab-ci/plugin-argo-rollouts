@@ -6,7 +6,10 @@ mod support;
 
 use serde_json::json;
 
+use std::time::Duration;
+
 use scarab_plugin_argo_rollouts::config::Namespaces;
+use scarab_plugin_argo_rollouts::gate::INVALID_SPEC_GRACE;
 use scarab_plugin_argo_rollouts::snapshots::wait_key;
 use support::fake_kube::set;
 use support::world::*;
@@ -189,17 +192,13 @@ fn invalid_unread(generation: i64) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn an_invalid_spec_argo_has_not_read_fails_on_the_second_pass_in_a_row() {
+async fn an_invalid_spec_argo_has_not_read_fails_once_it_has_held_for_the_grace() {
     let w = World::new().await;
     w.kube.put_rollout(invalid_unread(14));
     w.wait();
 
     let first = w.pass().await;
     assert_eq!(first.waiting.len(), 1, "{first:?}");
-    assert!(
-        w.answers().is_empty(),
-        "one pass may see a condition left from the earlier generation"
-    );
     assert_eq!(
         w.notes(),
         [format!(
@@ -207,9 +206,15 @@ async fn an_invalid_spec_argo_has_not_read_fails_on_the_second_pass_in_a_row() {
              it reports the spec invalid"
         )]
     );
+    // A slow controller: the condition may be the earlier generation's.
+    w.advance(INVALID_SPEC_GRACE - Duration::from_secs(1));
+    let report = w.pass().await;
+    assert_eq!(report.waiting.len(), 1, "{report:?}");
+    assert!(w.answers().is_empty(), "not before the grace has passed");
 
-    let second = w.pass().await;
-    assert_eq!(second.failed.len(), 1, "{second:?}");
+    w.advance(Duration::from_secs(1));
+    let report = w.pass().await;
+    assert_eq!(report.failed.len(), 1, "{report:?}");
     assert_eq!(
         w.answers()[0].1["reason"],
         format!(
@@ -220,20 +225,24 @@ async fn an_invalid_spec_argo_has_not_read_fails_on_the_second_pass_in_a_row() {
 }
 
 #[tokio::test]
-async fn an_invalid_spec_seen_at_two_generations_or_with_a_pass_between_waits() {
+async fn a_new_generation_or_a_read_spec_starts_the_grace_again() {
     let w = World::new().await;
     w.kube.put_rollout(invalid_unread(14));
     w.wait();
     w.pass().await;
-    // A new generation since: its first pass only.
+    w.advance(INVALID_SPEC_GRACE);
+    // A new generation since: its time starts now.
     w.kube.put_rollout(invalid_unread(15));
     let report = w.pass().await;
     assert_eq!(report.waiting.len(), 1, "{report:?}");
-    // Argo read it and cleared the condition, then a later pass sees it
-    // again: not two in a row.
+    w.advance(INVALID_SPEC_GRACE - Duration::from_secs(1));
+    // Argo read it and cleared the condition; then a later pass sees it
+    // again: the time starts again.
     w.kube.put_rollout(canary());
     w.pass().await;
     w.kube.put_rollout(invalid_unread(15));
+    w.pass().await;
+    w.advance(INVALID_SPEC_GRACE - Duration::from_secs(1));
     let report = w.pass().await;
     assert_eq!(report.waiting.len(), 1, "{report:?}");
     assert!(w.answers().is_empty(), "{:?}", w.answers());
