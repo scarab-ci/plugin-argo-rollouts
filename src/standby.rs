@@ -2,7 +2,8 @@
 //! that, every [`Config::check_interval`], checks the broker knows who it
 //! is and the Kubernetes API answers through the read proxy (`GET
 //! /version`), and, with an api token, answers its open `wait-rollout`
-//! waits every [`Config::gate_interval`] ([`crate::gate`]). A failure is
+//! waits every [`Config::gate_interval`] ([`crate::gate`]). Every
+//! [`crate::snapshots::PRUNE_INTERVAL`] it removes old snapshot files. A failure is
 //! logged and tried again, never fatal: a killed installation answers 403
 //! until the runtime scales it to zero.
 
@@ -13,7 +14,7 @@ use tokio::sync::watch;
 use crate::broker::{Broker, BrokerError};
 use crate::config::Config;
 use crate::gate::{resolve_pass, GateApi, PassReport};
-use crate::snapshots::Snapshots;
+use crate::snapshots::{Snapshots, PRUNE_INTERVAL};
 use crate::ui::{router, UiState};
 
 /// What one check saw.
@@ -95,6 +96,8 @@ pub async fn run(cfg: Config, mut stop: watch::Receiver<bool>) -> Result<(), Str
         None => cfg.check_interval,
     };
     let mut last_check: Option<std::time::Instant> = None;
+    // `Snapshots::open` pruned at start.
+    let mut last_prune = std::time::Instant::now();
     // Each open wait's last reason, so a wait is logged when its reason
     // changes, not every pass.
     let mut waiting_why = std::collections::BTreeMap::<String, String>::new();
@@ -111,6 +114,12 @@ pub async fn run(cfg: Config, mut stop: watch::Receiver<bool>) -> Result<(), Str
                     tracing::warn!(error = %e, status = ?e.status(), "rollouts: check failed")
                 }
             }
+        }
+        if last_prune.elapsed() >= PRUNE_INTERVAL {
+            last_prune = std::time::Instant::now();
+            let store = snapshots.clone();
+            // It reads the snapshot directory: off the async workers.
+            drop(tokio::task::spawn_blocking(move || store.prune()));
         }
         if let Some(api) = &api {
             match gates_once(&broker, api, &snapshots).await {

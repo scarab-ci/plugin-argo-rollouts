@@ -49,6 +49,9 @@ futures = { version = "0.3" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 # The frame context header is base64url JSON.
 base64 = { version = "0.22" }
+# Snapshot file names: the SHA-256 of the wait's key, so a name has a
+# fixed length whatever the ids in the key.
+sha2 = { version = "0.10" }
 
 [dev-dependencies]
 # The tests run the plugin against a fake broker (tests/support/fake_broker.rs)

@@ -6,6 +6,11 @@
 //!
 //! [`progress_line`] is the one-line summary the gate note carries
 //! (`step 4/8 · 20% · analysis running`), built from the Rollout alone.
+//!
+//! Every text a view carries is cut ([`MAX_MESSAGE_BYTES`],
+//! [`MAX_TEXT_BYTES`]) and every list kept short ([`MAX_ITEMS`],
+//! [`MAX_STEPS`]): a view is kept in memory and on disk for each wait, and
+//! the cluster decides how long its strings are.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +25,44 @@ pub const MAX_ANALYSIS_RUNS: usize = 6;
 pub const MAX_MEASUREMENTS: usize = 20;
 /// The most revisions a view carries (the newest).
 pub const MAX_REVISIONS: usize = 5;
+/// The most bytes of a message, a condition or an image a view carries.
+pub const MAX_MESSAGE_BYTES: usize = 1024;
+/// The most bytes of any other text a view carries (a name, a value, a
+/// hash).
+pub const MAX_TEXT_BYTES: usize = 256;
+/// The most items of a list a view carries: images, metrics, templates,
+/// pause conditions.
+pub const MAX_ITEMS: usize = 32;
+/// The most canary steps a view carries.
+pub const MAX_STEPS: usize = 64;
+
+/// At most `max` bytes of `s`, cut at a character boundary, with `…` when
+/// cut.
+fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// A name, a value or a hash, cut to [`MAX_TEXT_BYTES`].
+fn text(s: &str) -> String {
+    clip(s, MAX_TEXT_BYTES)
+}
+
+/// A message, a condition or an image, cut to [`MAX_MESSAGE_BYTES`].
+fn long_text(s: &str) -> String {
+    clip(s, MAX_MESSAGE_BYTES)
+}
+
+/// At most [`MAX_ITEMS`] of `items`, each cut with `cut`.
+fn short_list(items: &[String], cut: fn(&str) -> String) -> Vec<String> {
+    items.iter().take(MAX_ITEMS).map(|i| cut(i)).collect()
+}
 
 /// One canary step of `spec.strategy.canary.steps`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,7 +97,8 @@ impl Step {
                 .map(|ts| {
                     ts.iter()
                         .filter_map(|t| t.get("templateName").and_then(Value::as_str))
-                        .map(str::to_string)
+                        .take(MAX_ITEMS)
+                        .map(text)
                         .collect()
                 })
                 .unwrap_or_default();
@@ -62,7 +106,7 @@ impl Step {
         }
         let name = raw
             .as_object()
-            .and_then(|o| o.keys().next().cloned())
+            .and_then(|o| o.keys().next().map(|k| text(k)))
             .unwrap_or_else(|| "step".into());
         Step::Other { name }
     }
@@ -73,7 +117,7 @@ impl Step {
 fn duration_text(v: &Value) -> Option<String> {
     match v {
         Value::Number(n) => n.as_i64().map(|s| format!("{s}s")),
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::String(s) if !s.trim().is_empty() => Some(text(s.trim())),
         _ => None,
     }
 }
@@ -175,6 +219,10 @@ pub struct RolloutView {
     pub phase: String,
     pub message: Option<String>,
     pub aborted: bool,
+    /// Argo reports the spec invalid (an `InvalidSpec` condition): the gate
+    /// fails on it. Absent from a snapshot kept before this field existed.
+    #[serde(default)]
+    pub invalid_spec: bool,
     /// The Rollout's own revision number (its annotation).
     pub revision: Option<String>,
     /// Does the pod template carry `image`?
@@ -323,17 +371,25 @@ fn int_or_string(v: &Value) -> Option<i64> {
     }
 }
 
+/// `s` trimmed and cut to [`MAX_TEXT_BYTES`], or `None` when empty.
 fn non_empty(s: &str) -> Option<String> {
     let s = s.trim();
-    (!s.is_empty()).then(|| s.to_string())
+    (!s.is_empty()).then(|| text(s))
+}
+
+/// A message trimmed and cut to [`MAX_MESSAGE_BYTES`], or `None` when
+/// empty.
+fn message(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty()).then(|| long_text(s))
 }
 
 fn measurement_view(m: &Measurement) -> MeasurementView {
     MeasurementView {
-        phase: m.phase.clone(),
+        phase: text(&m.phase),
         number: m.value.as_deref().and_then(measurement_number),
-        value: m.value.clone(),
-        finished_at: m.finished_at.clone(),
+        value: m.value.as_deref().map(text),
+        finished_at: m.finished_at.as_deref().map(text),
     }
 }
 
@@ -343,6 +399,7 @@ pub fn analysis_run_view(run: &AnalysisRun) -> AnalysisRunView {
         .spec
         .metrics
         .iter()
+        .take(MAX_ITEMS)
         .map(|metric| {
             let result = run
                 .status
@@ -369,33 +426,32 @@ pub fn analysis_run_view(run: &AnalysisRun) -> AnalysisRunView {
                         .and_then(|c| parse_threshold(c, "failure"))
                 });
             MetricView {
-                name: metric.name.clone(),
+                name: text(&metric.name),
                 phase: result
-                    .map(|r| r.phase.clone())
-                    .filter(|p| !p.is_empty())
+                    .and_then(|r| non_empty(&r.phase))
                     .unwrap_or_else(|| "Pending".into()),
-                success_condition: metric.success_condition.clone(),
-                failure_condition: metric.failure_condition.clone(),
+                success_condition: metric.success_condition.as_deref().map(long_text),
+                failure_condition: metric.failure_condition.as_deref().map(long_text),
                 threshold,
                 count: metric.count.as_ref().and_then(int_or_string),
                 measured: result
                     .map(|r| r.count.max(r.measurements.len() as i64))
                     .unwrap_or(0),
                 measurements,
-                message: result.and_then(|r| non_empty(&r.message)),
+                message: result.and_then(|r| message(&r.message)),
             }
         })
         .collect();
     AnalysisRunView {
-        name: run.metadata.name.clone(),
-        kind: run.metadata.labels.get(ROLLOUT_TYPE_LABEL).cloned(),
+        name: text(&run.metadata.name),
+        kind: run.metadata.labels.get(ROLLOUT_TYPE_LABEL).map(|k| text(k)),
         step_index: run
             .metadata
             .labels
             .get(STEP_INDEX_LABEL)
             .and_then(|s| s.parse().ok()),
         phase: non_empty(&run.status.phase).unwrap_or_else(|| "Pending".into()),
-        message: non_empty(&run.status.message),
+        message: message(&run.status.message),
         metrics,
     }
 }
@@ -425,9 +481,9 @@ pub fn revisions(r: &Rollout, replica_sets: &[ReplicaSet]) -> Vec<RevisionView> 
                 "old"
             };
             RevisionView {
-                revision: rs.metadata.revision().map(str::to_string),
-                pod_template_hash: hash,
-                images: rs.spec.template.spec.images(),
+                revision: rs.metadata.revision().map(text),
+                pod_template_hash: text(&hash),
+                images: short_list(&rs.spec.template.spec.images(), long_text),
                 replicas: rs.status.replicas,
                 ready_replicas: rs.status.ready_replicas,
                 role: role.to_string(),
@@ -568,31 +624,37 @@ pub fn rollout_view(
         replica_sets
             .iter()
             .find(|rs| !hash.is_empty() && rs.pod_template_hash() == hash)
-            .and_then(|rs| rs.metadata.revision().map(str::to_string))
+            .and_then(|rs| rs.metadata.revision().map(text))
     };
     let blue_green = r.spec.strategy.blue_green.as_ref().map(|bg| BlueGreenView {
-        active_hash: s.blue_green.active_selector.clone(),
-        preview_hash: s.blue_green.preview_selector.clone(),
+        active_hash: text(&s.blue_green.active_selector),
+        preview_hash: text(&s.blue_green.preview_selector),
         active_revision: revision_of(&s.blue_green.active_selector),
         preview_revision: revision_of(&s.blue_green.preview_selector),
         auto_promotion: bg.auto_promotion_enabled.unwrap_or(true),
     });
     let skip = analysis_runs.len().saturating_sub(MAX_ANALYSIS_RUNS);
     RolloutView {
-        namespace: r.metadata.namespace.clone(),
-        name: r.metadata.name.clone(),
-        image: image.to_string(),
+        namespace: text(&r.metadata.namespace),
+        name: text(&r.metadata.name),
+        image: long_text(image),
         strategy: strategy.to_string(),
         phase: non_empty(&s.phase).unwrap_or_else(|| "Progressing".into()),
-        message: non_empty(&s.message),
+        message: message(&s.message),
         aborted: s.abort,
-        revision: r.metadata.revision().map(str::to_string),
+        invalid_spec: r.invalid_spec().is_some(),
+        revision: r.metadata.revision().map(text),
         template_has_image: carries_image(&template_images, image),
-        template_images,
+        template_images: short_list(&template_images, long_text),
         generation_observed: r.generation_observed(),
-        current_pod_hash: s.current_pod_hash.clone(),
-        stable_pod_hash: s.stable_rs.clone(),
-        steps: r.canary_steps().iter().map(Step::from_spec).collect(),
+        current_pod_hash: text(&s.current_pod_hash),
+        stable_pod_hash: text(&s.stable_rs),
+        steps: r
+            .canary_steps()
+            .iter()
+            .take(MAX_STEPS)
+            .map(Step::from_spec)
+            .collect(),
         current_step_index: s.current_step_index,
         weight,
         weight_from_router,
@@ -600,9 +662,10 @@ pub fn rollout_view(
         pause_conditions: s
             .pause_conditions
             .iter()
+            .take(MAX_ITEMS)
             .map(|p| PauseView {
-                reason: p.reason.clone(),
-                since: p.start_time.clone(),
+                reason: text(&p.reason),
+                since: p.start_time.as_deref().map(text),
             })
             .collect(),
         blue_green,
@@ -618,7 +681,7 @@ pub fn rollout_view(
             .map(analysis_run_view)
             .collect(),
         revisions,
-        summary: progress_line(r),
+        summary: long_text(&progress_line(r)),
     }
 }
 
@@ -704,5 +767,24 @@ mod tests {
             &["localhost:5000/web:2".into()],
             "localhost:5000/web:2"
         ));
+    }
+
+    #[test]
+    fn a_view_cuts_what_the_cluster_writes_long() {
+        let containers: Vec<Value> = (0..100)
+            .map(|i| json!({ "name": format!("c{i}"), "image": format!("img-{i}:{}", "t".repeat(2000)) }))
+            .collect();
+        let r: Rollout = serde_json::from_value(json!({
+            "metadata": { "name": "web", "namespace": "payments" },
+            "spec": { "template": { "spec": { "containers": containers } } },
+            "status": { "message": "é".repeat(5000), "phase": "P".repeat(5000) }
+        }))
+        .unwrap();
+        let v = rollout_view(&r, "web:1", &[], &[]);
+        assert_eq!(v.template_images.len(), MAX_ITEMS);
+        assert!(v.template_images[0].len() <= MAX_MESSAGE_BYTES + '…'.len_utf8());
+        assert!(v.message.as_ref().unwrap().len() <= MAX_MESSAGE_BYTES + '…'.len_utf8());
+        assert!(v.phase.len() <= MAX_TEXT_BYTES + '…'.len_utf8());
+        assert_eq!(clip("aé", 2), "a…");
     }
 }
