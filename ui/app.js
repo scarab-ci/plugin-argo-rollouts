@@ -1,0 +1,495 @@
+// The Rollout page in Scarab's frame (bridge scarab-frame/1). Read-only: it
+// shows the traffic split with the Rollout's own steps and its analysis
+// checks, and it never changes the Rollout.
+//
+// - On start it sends scarab:ready to the parent. The parent answers with
+//   scarab:context: the theme tokens (applied as CSS custom properties on
+//   :root), the step's gate state and the token the data call needs.
+// - It calls api/data with that token. While the gate is open it calls
+//   again every 5 s; once the gate has ended the plugin answers the
+//   snapshot it kept, and the page stops calling.
+// - A 401 means the token ran out: it keeps the last data and waits for the
+//   next scarab:context, which carries a new one. Any other failure shows
+//   "plugin unreachable" over the last data.
+// - It reports its height (scarab:resize) and asks the parent to open the
+//   Argo Rollouts dashboard (scarab:open-link); it opens nothing itself.
+(function () {
+  'use strict';
+
+  var POLL_MS = 5000;
+  var root = document.getElementById('root');
+  var view = document.getElementById('view');
+  var notice = document.getElementById('notice');
+
+  var state = {
+    token: null,
+    ctxGate: null,      // the gate state the last context named
+    data: null,         // the last answer of api/data
+    timer: null,
+    busy: false,
+    again: false,
+    needToken: false,   // a 401: wait for the next context
+    unreachable: false,
+    lastHeight: 0,
+    themed: []          // the token names applied, so a later context can drop one
+  };
+
+  // ------------------------------------------------------------ bridge
+  function send(msg) {
+    msg.v = 1;
+    if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*');
+  }
+
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || typeof m !== 'object' || m.v !== 1 || m.type !== 'scarab:context') return;
+    onContext(m.context || {});
+  });
+
+  function onContext(ctx) {
+    applyTheme(ctx.theme);
+    var hadToken = !!state.token;
+    if (typeof ctx.token === 'string' && ctx.token) state.token = ctx.token;
+    var gate = ctx.step && typeof ctx.step.gate_state === 'string' ? ctx.step.gate_state : null;
+    var gateChanged = gate !== null && gate !== state.ctxGate;
+    state.ctxGate = gate;
+    if (!state.token) return;
+    if (!hadToken || state.needToken || gateChanged) {
+      state.needToken = false;
+      load();
+    }
+  }
+
+  var TOKEN_NAME = /^--[A-Za-z0-9-]{1,64}$/;
+  function applyTheme(theme) {
+    if (!theme || typeof theme !== 'object') return;
+    var style = document.documentElement.style;
+    if (theme.mode === 'light' || theme.mode === 'dark') style.colorScheme = theme.mode;
+    var tokens = theme.tokens && typeof theme.tokens === 'object' ? theme.tokens : {};
+    var applied = [];
+    Object.keys(tokens).forEach(function (name) {
+      var value = tokens[name];
+      if (!TOKEN_NAME.test(name) || typeof value !== 'string' || value.length > 300) return;
+      style.setProperty(name, value);
+      applied.push(name);
+    });
+    state.themed.forEach(function (name) {
+      if (applied.indexOf(name) < 0) style.removeProperty(name);
+    });
+    state.themed = applied;
+  }
+
+  function reportHeight() {
+    var h = Math.ceil(root.getBoundingClientRect().height);
+    if (h > 0 && h !== state.lastHeight) {
+      state.lastHeight = h;
+      send({ type: 'scarab:resize', height: h });
+    }
+  }
+
+  // ------------------------------------------------------------ data
+  function gateOpen() {
+    var g = state.data && state.data.gate ? state.data.gate.state : state.ctxGate;
+    return g === 'open';
+  }
+
+  function schedule() {
+    clearTimeout(state.timer);
+    state.timer = null;
+    if (gateOpen() && !state.needToken) state.timer = setTimeout(load, POLL_MS);
+  }
+
+  function load() {
+    clearTimeout(state.timer);
+    state.timer = null;
+    if (!state.token) return;
+    if (state.busy) { state.again = true; return; }
+    state.busy = true;
+    fetch('api/data', {
+      headers: { Authorization: 'Bearer ' + state.token },
+      credentials: 'omit',
+      cache: 'no-store'
+    }).then(function (res) {
+      if (res.status === 401) {
+        state.needToken = true;
+        return null;
+      }
+      return res.json().then(function (body) {
+        if (!res.ok) {
+          var err = new Error(body && typeof body.error === 'string' ? body.error : 'HTTP ' + res.status);
+          err.status = res.status;
+          throw err;
+        }
+        return body;
+      }, function () {
+        var err = new Error('HTTP ' + res.status);
+        err.status = res.status;
+        throw err;
+      });
+    }).then(function (body) {
+      state.unreachable = false;
+      if (body) state.data = body;
+      render();
+    }, function (err) {
+      if (err && (err.status === 404 || err.status === 400)) {
+        state.unreachable = false;
+        state.data = null;
+        renderNothing(err.status === 404 ? err.message : 'Scarab sent no usable context.');
+      } else {
+        state.unreachable = true;
+        renderNotice();
+      }
+    }).then(function () {
+      state.busy = false;
+      if (state.again) { state.again = false; load(); return; }
+      schedule();
+    });
+  }
+
+  // ------------------------------------------------------------ helpers
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  var SVG = 'http://www.w3.org/2000/svg';
+  function svg(tag, attrs) {
+    var n = document.createElementNS(SVG, tag);
+    Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, String(attrs[k])); });
+    return n;
+  }
+  function clock(ms) {
+    if (typeof ms !== 'number') return '';
+    var d = new Date(ms);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function clamp(n) { return Math.max(0, Math.min(100, Number(n) || 0)); }
+
+  // ------------------------------------------------------------ render
+  function renderNotice() {
+    var d = state.data;
+    var rollout = d && d.rollout;
+    notice.hidden = true;
+    notice.className = 'notice';
+    notice.textContent = '';
+    if (state.unreachable) {
+      var b = el('b', null, 'Plugin unreachable.');
+      notice.appendChild(b);
+      notice.appendChild(document.createTextNode(
+        rollout && d.taken_at ? ' Showing the Rollout as read at ' + clock(d.taken_at) + '.' : ' Nothing read yet.'));
+      notice.hidden = false;
+    } else if (d && d.error && d.source === 'live') {
+      notice.className = 'notice bad';
+      notice.appendChild(el('b', null, d.error + '.'));
+      if (rollout && d.taken_at) notice.appendChild(document.createTextNode(' Showing it as read at ' + clock(d.taken_at) + '.'));
+      notice.hidden = false;
+    }
+    reportHeight();
+  }
+
+  function renderNothing(text) {
+    view.textContent = '';
+    view.appendChild(el('p', 'quiet', text));
+    renderNotice();
+  }
+
+  function render() {
+    var d = state.data;
+    view.textContent = '';
+    if (!d) return renderNothing('Loading the Rollout.');
+    var r = d.rollout;
+    if (!r) {
+      view.appendChild(el('p', 'quiet', d.error || 'No data for this Rollout.'));
+      view.appendChild(foot(d, null));
+      return renderNotice();
+    }
+    view.appendChild(head(r));
+    if (r.message && (r.aborted || r.phase === 'Degraded')) {
+      view.appendChild(el('p', 'message bad', r.message));
+    } else if (r.message && r.phase !== 'Healthy') {
+      view.appendChild(el('p', 'message', r.message));
+    }
+    if (!r.template_has_image) {
+      view.appendChild(waitingForImage(r));
+    } else if (r.strategy === 'blue_green') {
+      view.appendChild(blueGreen(r));
+    } else if (r.strategy === 'canary') {
+      view.appendChild(stepLine(r));
+      view.appendChild(dial(r));
+    }
+    var checks = analysis(r);
+    if (checks) view.appendChild(checks);
+    var revs = revisions(r);
+    if (revs) view.appendChild(revs);
+    view.appendChild(foot(d, r));
+    renderNotice();
+  }
+
+  function head(r) {
+    var h = el('div', 'head');
+    var phase = r.aborted ? 'Aborted' : r.phase;
+    var cls = r.aborted || r.phase === 'Degraded' ? 'pill bad'
+      : r.phase === 'Healthy' ? 'pill ok'
+      : r.phase === 'Paused' || r.paused ? 'pill hold' : 'pill';
+    h.appendChild(el('span', cls, r.paused && !r.aborted && r.phase !== 'Degraded' ? 'Paused' : phase));
+    h.appendChild(el('span', 'summary mono', r.summary));
+    if (r.revision) h.appendChild(el('span', 'quiet', 'revision ' + r.revision));
+    return h;
+  }
+
+  function waitingForImage(r) {
+    var box = el('div', 'stepline');
+    box.appendChild(document.createTextNode('The Rollout does not carry '));
+    box.appendChild(el('span', 'mono', r.image));
+    box.appendChild(document.createTextNode(' yet. Its pod template has '));
+    box.appendChild(el('span', 'mono', (r.template_images || []).join(', ') || 'no images'));
+    box.appendChild(document.createTextNode('.'));
+    return box;
+  }
+
+  function stepText(s) {
+    if (!s) return '';
+    if (s.kind === 'set_weight') return 'set weight ' + s.weight + '%';
+    if (s.kind === 'pause') return s.duration ? 'pause ' + s.duration : 'pause until promoted';
+    if (s.kind === 'analysis') return 'analysis' + (s.templates && s.templates.length ? ' (' + s.templates.join(', ') + ')' : '');
+    return s.name || 'step';
+  }
+
+  function stepLine(r) {
+    var steps = r.steps || [];
+    var i = typeof r.current_step_index === 'number' ? r.current_step_index : 0;
+    if (!steps.length) return el('p', 'stepline', 'This Rollout has no canary steps.');
+    if (i >= steps.length) return el('p', 'stepline', 'All ' + steps.length + ' steps done.');
+    return el('p', 'stepline', 'Step ' + (i + 1) + ' of ' + steps.length + ': ' + stepText(steps[i]) + '.');
+  }
+
+  // The split bar: the new revision from the left, the stable one on the
+  // right; ticks at the Rollout's own setWeight steps; pause and analysis
+  // marks above the bar at the weight they follow.
+  function dial(r) {
+    var steps = r.steps || [];
+    var weight = clamp(r.weight);
+    var current = typeof r.current_step_index === 'number' ? r.current_step_index : 0;
+    var newRev = revisionOf(r, r.current_pod_hash) || 'new';
+    var oldRev = revisionOf(r, r.stable_pod_hash) || 'stable';
+    var wrap = el('div', 'dial');
+    var rail = el('div', 'rail');
+    var track = el('div', 'track');
+    track.setAttribute('role', 'img');
+    track.setAttribute('aria-label', weight + '% of traffic on revision ' + newRev + ', ' + (100 - weight) + '% on revision ' + oldRev);
+    var shown = r.aborted ? Math.max(weight, 12) : weight;
+    var segNew = el('div', 'seg new' + (r.aborted ? ' bad' : ''));
+    segNew.style.width = shown + '%';
+    var segOld = el('div', 'seg old');
+    segOld.style.width = (100 - weight) + '%';
+    track.appendChild(segNew);
+    track.appendChild(segOld);
+    if (weight >= 18) {
+      var l = el('span', 'seglbl', 'rev ' + newRev + ' · ' + weight + '%');
+      l.style.left = '8px';
+      track.appendChild(l);
+    }
+    if (weight <= 82) {
+      var rl = el('span', 'seglbl', 'rev ' + oldRev + ' · ' + (100 - weight) + '%');
+      rl.style.right = '8px';
+      track.appendChild(rl);
+    }
+    rail.appendChild(track);
+
+    // ticks
+    var weights = [];
+    steps.forEach(function (s) {
+      if (s.kind === 'set_weight' && weights.indexOf(clamp(s.weight)) < 0) weights.push(clamp(s.weight));
+    });
+    var hasLow = weights.some(function (w) { return w > 0 && w < 8; });
+    if (!hasLow && weights.indexOf(0) < 0) weights.unshift(0);
+    weights.forEach(function (w) {
+      var t = el('div', 'tick');
+      t.style.left = w + '%';
+      rail.appendChild(t);
+      var lbl = el('span', 'ticklbl' + (weight >= w && !r.aborted ? ' reached' : ''), w + '%');
+      lbl.style.left = w + '%';
+      rail.appendChild(lbl);
+    });
+
+    // marks, grouped by the weight they follow
+    var groups = {};
+    var reached = 0;
+    steps.forEach(function (s, i) {
+      if (s.kind === 'set_weight') { reached = clamp(s.weight); return; }
+      if (!groups[reached]) groups[reached] = [];
+      groups[reached].push({ step: s, index: i });
+    });
+    Object.keys(groups).forEach(function (w) {
+      var items = groups[w];
+      var mark = el('span', 'mark');
+      var cur = items.some(function (it) { return it.index === current; });
+      var done = items.every(function (it) { return it.index < current; });
+      if (cur && !r.aborted) mark.className = 'mark cur';
+      else if (done) mark.className = 'mark done';
+      items.forEach(function (it, n) {
+        if (n) mark.appendChild(document.createTextNode(' '));
+        var s = it.step;
+        var glyph = s.kind === 'analysis' ? '◆' : s.kind === 'pause' ? '‖' : '•';
+        var words = s.kind === 'analysis' ? ' analysis' : s.kind === 'pause' ? ' ' + (s.duration || 'promote') : ' ' + (s.name || 'step');
+        mark.appendChild(el('span', 'g', glyph));
+        mark.appendChild(el('span', 't', words));
+      });
+      mark.title = items.map(function (it) { return 'step ' + (it.index + 1) + ': ' + stepText(it.step); }).join('\n');
+      mark.style.left = w + '%';
+      rail.appendChild(mark);
+    });
+    wrap.appendChild(rail);
+    return wrap;
+  }
+
+  function revisionOf(r, hash) {
+    if (!hash) return null;
+    var found = (r.revisions || []).filter(function (v) { return v.pod_template_hash === hash; })[0];
+    return found && found.revision ? found.revision : null;
+  }
+
+  function blueGreen(r) {
+    var bg = r.blue_green || {};
+    var box = el('div', 'bg');
+    function slot(title, hash, rev, live) {
+      var s = el('div', 'slot' + (live ? ' live' : ''));
+      s.appendChild(el('b', null, title));
+      s.appendChild(document.createTextNode(rev ? ' · revision ' + rev : ''));
+      var images = (r.revisions || []).filter(function (v) { return v.pod_template_hash === hash; })[0];
+      s.appendChild(el('div', 'mono', images ? images.images.join(', ') : hash || 'none'));
+      return s;
+    }
+    box.appendChild(slot('Active (takes traffic)', bg.active_hash, bg.active_revision, true));
+    var same = !bg.preview_hash || bg.preview_hash === bg.active_hash;
+    box.appendChild(same ? el('div', 'slot quiet', 'No preview revision.')
+      : slot(bg.auto_promotion ? 'Preview' : 'Preview (promoted by a person)', bg.preview_hash, bg.preview_revision, false));
+    return box;
+  }
+
+  function measuredText(v) {
+    if (typeof v.number === 'number') return String(Math.round(v.number * 1000) / 1000);
+    return v.value || '';
+  }
+
+  function sparkline(m) {
+    var nums = (m.measurements || []).filter(function (v) { return typeof v.number === 'number'; });
+    if (!nums.length) return null;
+    var W = 240, H = 40, pad = 5;
+    var values = nums.map(function (v) { return v.number; });
+    var lo = Math.min.apply(null, values), hi = Math.max.apply(null, values);
+    if (m.threshold) { lo = Math.min(lo, m.threshold.value); hi = Math.max(hi, m.threshold.value); }
+    var span = hi - lo || 1;
+    var n = Math.max(nums.length - 1, 1);
+    function x(i) { return pad + i * ((W - pad * 2) / n); }
+    function y(v) { return H - pad - ((v - lo) / span) * (H - pad * 2); }
+    var s = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': m.name + ': ' + values.join(', ') });
+    if (m.threshold) s.appendChild(svg('line', { 'class': 'thr', x1: 0, x2: W, y1: y(m.threshold.value), y2: y(m.threshold.value) }));
+    var d = nums.map(function (v, i) { return (i ? 'L ' : 'M ') + x(i).toFixed(1) + ' ' + y(v.number).toFixed(1); }).join(' ');
+    s.appendChild(svg('path', { 'class': 'ln', d: d }));
+    nums.forEach(function (v, i) {
+      var cls = v.phase === 'Successful' ? 'pt' : (v.phase === 'Failed' || v.phase === 'Error') ? 'pt bad' : 'pt other';
+      s.appendChild(svg('circle', { 'class': cls, cx: x(i).toFixed(1), cy: y(v.number).toFixed(1), r: 2.6 }));
+    });
+    return s;
+  }
+
+  function phaseDot(phase) {
+    if (phase === 'Successful') return 'dot ok';
+    if (phase === 'Failed' || phase === 'Error') return 'dot bad';
+    if (phase === 'Running' || phase === 'Pending') return 'dot busy';
+    return 'dot';
+  }
+
+  function analysis(r) {
+    var runs = r.analysis_runs || [];
+    var metrics = [];
+    runs.forEach(function (run) {
+      (run.metrics || []).forEach(function (m) { metrics.push({ run: run, m: m }); });
+    });
+    if (!metrics.length) return null;
+    var box = el('div');
+    box.appendChild(el('div', 'section', 'Analysis'));
+    var grid = el('div', 'checks');
+    metrics.forEach(function (it) {
+      var m = it.m;
+      var bad = m.phase === 'Failed' || m.phase === 'Error';
+      var c = el('div', 'check' + (bad ? ' bad' : ''));
+      var h = el('div', 'h');
+      var name = el('b');
+      name.appendChild(el('span', phaseDot(m.phase)));
+      name.appendChild(document.createTextNode(m.name));
+      name.title = it.run.name + (it.run.kind ? ' (' + it.run.kind + ')' : '');
+      h.appendChild(name);
+      var last = (m.measurements || [])[m.measurements.length - 1];
+      var count = m.count ? m.measured + '/' + m.count : String(m.measured);
+      h.appendChild(el('span', 'v', (last ? measuredText(last) + ' · ' : '') + count));
+      c.appendChild(h);
+      var line = sparkline(m);
+      if (line) c.appendChild(line);
+      var cond = m.success_condition ? 'pass if ' + m.success_condition : m.failure_condition ? 'fail if ' + m.failure_condition : '';
+      if (cond) c.appendChild(el('div', 'cond', cond));
+      if (m.message && bad) c.appendChild(el('div', 'cond', m.message));
+      grid.appendChild(c);
+    });
+    box.appendChild(grid);
+    return box;
+  }
+
+  function revisions(r) {
+    var revs = r.revisions || [];
+    if (!revs.length) return null;
+    var box = el('div');
+    box.appendChild(el('div', 'section', 'Revisions'));
+    var table = el('table', 'revs');
+    revs.forEach(function (v) {
+      var tr = el('tr');
+      tr.appendChild(el('td', 'n', v.revision ? 'rev ' + v.revision : v.pod_template_hash));
+      tr.appendChild(el('td', 'r', v.role));
+      tr.appendChild(el('td', 'img', (v.images || []).join(', ')));
+      tr.appendChild(el('td', 'p', v.ready_replicas + '/' + v.replicas));
+      tr.title = 'pods ready / pods';
+      table.appendChild(tr);
+    });
+    box.appendChild(table);
+    return box;
+  }
+
+  function foot(d, r) {
+    var f = el('div', 'foot');
+    var when;
+    if (d.source === 'snapshot') {
+      var how = d.final ? (d.gate.state === 'passed' ? 'when the gate passed' : 'when the gate failed') : 'before the gate ended';
+      when = 'As read ' + how + (d.taken_at ? ', ' + clock(d.taken_at) : '') + '.';
+    } else if (d.source === 'none') {
+      when = 'The gate has ended.';
+    } else {
+      when = d.taken_at ? 'Read at ' + clock(d.taken_at) + '.' : '';
+    }
+    f.appendChild(el('span', null, when));
+    if (d.dashboard_url) {
+      var b = el('button', 'link', 'Open in Argo Rollouts ↗');
+      b.type = 'button';
+      b.addEventListener('click', function () { send({ type: 'scarab:open-link', url: d.dashboard_url }); });
+      f.appendChild(b);
+    }
+    if (r && r.weight_from_router === false && r.strategy === 'canary' && !r.aborted && r.weight > 0 && r.weight < 100) {
+      f.appendChild(el('span', null, 'Without traffic routing, the split is the step’s weight, made by Pod counts.'));
+    }
+    return f;
+  }
+
+  // ------------------------------------------------------------ start
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(reportHeight).observe(root);
+  } else {
+    window.addEventListener('resize', reportHeight);
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && gateOpen() && !state.timer && !state.busy) load();
+  });
+  send({ type: 'scarab:ready' });
+  reportHeight();
+})();
