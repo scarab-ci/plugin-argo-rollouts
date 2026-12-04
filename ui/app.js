@@ -332,17 +332,27 @@
     segOld.style.width = (100 - weight) + '%';
     track.appendChild(segNew);
     track.appendChild(segOld);
+    var fits = [];
     if (weight >= 18) {
       var l = el('span', 'seglbl', 'rev ' + newRev + ' · ' + weight + '%');
       l.style.left = '8px';
       track.appendChild(l);
+      fits.push([l, segNew]);
     }
     if (weight <= 82) {
       var rl = el('span', 'seglbl', 'rev ' + oldRev + ' · ' + (100 - weight) + '%');
       rl.style.right = '8px';
       track.appendChild(rl);
+      fits.push([rl, segOld]);
     }
     rail.appendChild(track);
+    // A label shows only where it fits inside its segment; the bar's
+    // aria-label and the ticks still say the split.
+    requestAnimationFrame(function () {
+      fits.forEach(function (p) {
+        if (p[0].getBoundingClientRect().width + 16 > p[1].getBoundingClientRect().width) p[0].style.display = 'none';
+      });
+    });
 
     // ticks
     var weights = [];
