@@ -47,7 +47,7 @@
   ],
   "gates": {
     "wait-rollout": {
-      "description": "Pass when the Argo Rollout runs the given image as its stable revision and Argo reports it Healthy; fail when Argo aborts the update or reports the Rollout Degraded.",
+      "description": "Pass when the Argo Rollout runs the given image as its stable revision and Argo reports it Healthy; fail when Argo aborts the update or reports the spec invalid. A Degraded Rollout keeps the gate waiting until it recovers or the gate expires.",
       "interface": {
         "inputs": [
           {

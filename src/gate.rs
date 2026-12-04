@@ -11,7 +11,13 @@
 //! - nothing until the Rollout's status describes that template (its
 //!   observed generation), so an earlier update's state is never read as
 //!   this one's;
-//! - **fail**, with Argo's message, when the Rollout is aborted or Degraded;
+//! - **fail**, with Argo's message, when Argo aborted the update
+//!   (`status.abort`, which a Failed or Error analysis sets) or reports the
+//!   spec invalid (an `InvalidSpec` condition);
+//! - nothing while the Rollout is Degraded without an abort (a progress
+//!   deadline passed): Argo can still recover it, so the note says Degraded
+//!   with Argo's message, and the gate's expiry ends a wait that never
+//!   recovers;
 //! - **pass**, with output `revision` (the `rollout.argoproj.io/revision`
 //!   annotation), when the phase is Healthy, the stable ReplicaSet is the
 //!   one of the current template (`stableRS == currentPodHash`), and that
@@ -20,9 +26,11 @@
 //!   Rollout is (`step 4/8 · 20% · analysis running`), and its expiry ends
 //!   it.
 //!
-//! Before it answers, the plugin keeps the view built from the same read as
-//! the wait's final snapshot ([`crate::snapshots`]), so the page shows the
-//! Rollout as it was when the gate ended.
+//! Before it answers, the plugin builds the view from the same read; once
+//! the gate API accepts the answer, it keeps that view as the wait's final
+//! snapshot ([`crate::snapshots`]), so the page shows the Rollout as it was
+//! when the gate ended. Every fail reason is cut to
+//! [`GATE_REASON_MAX_BYTES`], the most the gate API takes.
 //!
 //! What it knows of Scarab is the gate API's HTTP contract, spelled out here
 //! in its own types. It calls that API at the broker's address with its
@@ -55,6 +63,10 @@ pub const GATE_READS_AT_ONCE: usize = 4;
 const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// The most a gate note may hold (the server's bound).
 pub const GATE_NOTE_MAX_BYTES: usize = 1024;
+/// The most a fail reason may hold (the server refuses a longer one).
+pub const GATE_REASON_MAX_BYTES: usize = 1024;
+/// The most characters of an input a reason repeats.
+const MAX_ECHOED_CHARS: usize = 64;
 
 /// One open wait, as `GET /v1/orgs/{org}/gates?pending=true&releaser=me`
 /// lists it.
@@ -106,12 +118,14 @@ pub fn read_inputs(inputs: &Value) -> Option<Result<Inputs, String>> {
     let image = inputs.get("image")?.as_str()?.trim();
     if !is_object_name(namespace) {
         return Some(Err(format!(
-            "`namespace` {namespace:?} is not a Kubernetes namespace name"
+            "`namespace` {} is not a Kubernetes namespace name",
+            quoted(namespace)
         )));
     }
     if !is_object_name(rollout) {
         return Some(Err(format!(
-            "`rollout` {rollout:?} is not a Kubernetes object name"
+            "`rollout` {} is not a Kubernetes object name",
+            quoted(rollout)
         )));
     }
     if image.is_empty() {
@@ -124,12 +138,21 @@ pub fn read_inputs(inputs: &Value) -> Option<Result<Inputs, String>> {
     }))
 }
 
+/// `s` quoted for a reason, cut to [`MAX_ECHOED_CHARS`] characters: an
+/// input can be any length.
+fn quoted(s: &str) -> String {
+    match s.char_indices().nth(MAX_ECHOED_CHARS) {
+        Some((end, _)) => format!("{:?}…", &s[..end]),
+        None => format!("{s:?}"),
+    }
+}
+
 /// What `wait-rollout` decides about one Rollout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Judgement {
     /// Stable and Healthy at the image: release with this revision.
     Pass { revision: String },
-    /// Argo aborted the update or reports it Degraded: fail with this.
+    /// Argo aborted the update or reports its spec invalid: fail with this.
     Fail { reason: String },
     /// Not yet; why.
     Wait { why: String },
@@ -203,14 +226,36 @@ pub fn judge(r: &Rollout, replica_sets: &[ReplicaSet], image: &str) -> Judgement
             format!("{head}: {message}")
         }
     };
+    // A Failed or Error AnalysisRun makes Argo set `abort` in the same
+    // status update, so `abort` is the one sign of a failed analysis. The
+    // AnalysisRun's status alone is not read: after a retry it can still
+    // say Failed while Argo runs the update again.
     if s.abort {
         return Judgement::Fail {
             reason: with_message(format!("Rollout `{name}` was aborted")),
         };
     }
-    if s.phase == "Degraded" {
+    if let Some(c) = r.invalid_spec() {
+        let detail = match c.message.trim() {
+            "" => message,
+            m => m,
+        };
+        let head = format!("Rollout `{name}` has an invalid spec");
         return Judgement::Fail {
-            reason: with_message(format!("Rollout `{name}` is Degraded")),
+            reason: if detail.is_empty() {
+                head
+            } else {
+                format!("{head}: {detail}")
+            },
+        };
+    }
+    // Degraded without an abort: a progress deadline passed. Argo can still
+    // recover the Rollout, so the gate waits; its expiry ends the wait.
+    if s.phase == "Degraded" {
+        return Judgement::Wait {
+            why: with_message(format!(
+                "waiting for Rollout `{name}` to recover from Degraded"
+            )),
         };
     }
     if !needs_replica_sets(r, image) {
@@ -420,7 +465,7 @@ impl GateApi {
             Judgement::Fail { reason } => json!({
                 "attempt": gate.attempt,
                 "passed": false,
-                "reason": reason,
+                "reason": truncate(reason.trim(), GATE_REASON_MAX_BYTES),
             }),
             Judgement::Wait { .. } => return Ok(()),
         };
@@ -556,38 +601,30 @@ async fn resolve_one(
         }
         return Outcome::Waiting(why);
     }
-    keep_final_snapshot(
-        broker,
-        snapshots,
-        gate,
-        &rollout,
-        replica_sets,
-        &inputs,
-        &verdict,
-    )
-    .await;
+    let snapshot = final_snapshot(broker, &rollout, replica_sets, &inputs, &verdict).await;
     if let Err(e) = api.answer(gate, &verdict).await {
         return Outcome::Error(format!("answering: {e}"));
     }
+    // Kept once the answer is accepted: a refused answer leaves the wait
+    // open, and the page goes on reading the Rollout live.
+    snapshots.put(&gate.snapshot_keys(), &snapshot);
     match verdict {
         Judgement::Pass { .. } => Outcome::Released,
         _ => Outcome::Failed,
     }
 }
 
-/// Keep the view of the read that decided `verdict` as the wait's final
-/// snapshot, before the answer is sent. The Rollout is the one judged; the
-/// AnalysisRuns and ReplicaSets are read now (a read that fails leaves them
-/// out, and never holds the answer up).
-async fn keep_final_snapshot(
+/// The final snapshot of the read that decided `verdict`, built before the
+/// answer is sent. The Rollout is the one judged; the AnalysisRuns and
+/// ReplicaSets are read now (a read that fails leaves them out, and never
+/// holds the answer up).
+async fn final_snapshot(
     broker: &Broker,
-    snapshots: &Snapshots,
-    gate: &PendingGate,
     rollout: &Rollout,
     replica_sets: Option<Vec<ReplicaSet>>,
     inputs: &Inputs,
     verdict: &Judgement,
-) {
+) -> Snapshot {
     let replica_sets = match replica_sets {
         Some(rs) => rs,
         None => read_replica_sets(broker, rollout)
@@ -608,13 +645,35 @@ async fn keep_final_snapshot(
         Judgement::Pass { .. } => "passed",
         _ => "failed",
     };
-    snapshots.put(
-        &gate.snapshot_keys(),
-        &Snapshot {
-            taken_at: now_ms(),
-            is_final: true,
-            outcome: Some(outcome.into()),
-            view,
-        },
-    );
+    Snapshot {
+        taken_at: now_ms(),
+        is_final: true,
+        outcome: Some(outcome.into()),
+        view,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_ends_on_a_character_boundary() {
+        assert_eq!(truncate("abc", 10), "abc");
+        assert_eq!(truncate("abc", 2), "ab");
+        // `é` is two bytes: a cut inside it drops it whole.
+        assert_eq!(truncate("aé", 2), "a");
+        let long = "é".repeat(1000);
+        let cut = truncate(&long, GATE_REASON_MAX_BYTES);
+        assert!(cut.len() <= GATE_REASON_MAX_BYTES);
+        assert_eq!(cut.len(), GATE_REASON_MAX_BYTES);
+    }
+
+    #[test]
+    fn an_echoed_input_is_cut() {
+        assert_eq!(quoted(".."), "\"..\"");
+        let q = quoted(&"x".repeat(10_000));
+        assert!(q.len() < 80, "{q}");
+        assert!(q.ends_with('…'));
+    }
 }

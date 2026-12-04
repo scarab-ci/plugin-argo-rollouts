@@ -35,6 +35,8 @@ pub const POD_TEMPLATE_HASH_LABEL: &str = "rollouts-pod-template-hash";
 pub const ROLLOUT_TYPE_LABEL: &str = "rollout-type";
 /// The label naming the canary step an AnalysisRun belongs to.
 pub const STEP_INDEX_LABEL: &str = "step-index";
+/// The condition Argo Rollouts sets when it cannot run a Rollout's spec.
+pub const INVALID_SPEC_CONDITION: &str = "InvalidSpec";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -288,6 +290,16 @@ impl Rollout {
             .unwrap_or_default()
     }
 
+    /// Its `InvalidSpec` condition, when Argo reports the spec invalid
+    /// (`status: "True"`). Argo does not run such a Rollout until the spec
+    /// changes.
+    pub fn invalid_spec(&self) -> Option<&Condition> {
+        self.status
+            .conditions
+            .iter()
+            .find(|c| c.kind == INVALID_SPEC_CONDITION && c.status == "True")
+    }
+
     /// Does its status describe the spec as it is now?
     ///
     /// Right after a merge the spec carries the new template while the
@@ -487,22 +499,28 @@ pub fn label_selector(labels: &BTreeMap<String, String>) -> String {
         .join(",")
 }
 
-/// The Rollout's ReplicaSets: those its selector's `matchLabels` select and
-/// it owns. A Rollout whose selector has no `matchLabels` gets none (a
-/// selector of expressions only is not read).
+/// The Rollout's ReplicaSets that it owns: those its selector's
+/// `matchLabels` select. A selector of `matchExpressions` only is not
+/// translated; then the one ReplicaSet read is the stable one, by the
+/// `rollouts-pod-template-hash` label Argo puts on each, which is the one
+/// the gate checks. With neither, none.
 pub async fn read_replica_sets(
     broker: &Broker,
     rollout: &Rollout,
 ) -> Result<Vec<ReplicaSet>, BrokerError> {
     let labels = &rollout.spec.selector.match_labels;
-    if labels.is_empty() {
+    let stable = &rollout.status.stable_rs;
+    let selector = if !labels.is_empty() {
+        label_selector(labels)
+    } else if !stable.is_empty() && stable.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        format!("{POD_TEMPLATE_HASH_LABEL}={stable}")
+    } else {
         return Ok(Vec::new());
-    }
+    };
     let path = format!(
         "/apis/apps/v1/namespaces/{}/replicasets",
         encode_component(&rollout.metadata.namespace)
     );
-    let selector = label_selector(labels);
     let list: List<ReplicaSet> = get(broker, &path, &[("labelSelector", &selector)]).await?;
     Ok(list
         .items

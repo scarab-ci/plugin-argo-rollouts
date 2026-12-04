@@ -113,16 +113,94 @@ async fn it_fails_with_argos_message_when_the_rollout_is_aborted() {
 }
 
 #[tokio::test]
-async fn it_fails_with_argos_message_when_the_rollout_is_degraded() {
+async fn it_waits_while_the_rollout_is_degraded_without_an_abort() {
     let w = World::new().await;
+    // Past its progress deadline: Argo can still recover it.
     w.kube.put_rollout(degraded());
+    w.wait();
+
+    let report = w.pass().await;
+    assert_eq!(report.waiting.len(), 1, "{report:?}");
+    assert!(w.answers().is_empty(), "Degraded alone is not a fail");
+    assert_eq!(
+        w.notes(),
+        [format!(
+            "waiting for Rollout `{NS}/{NAME}` to recover from Degraded: {DEGRADED_MESSAGE}"
+        )]
+    );
+
+    // It recovers and finishes at the image: a pass.
+    w.kube.put_rollout(healthy_new());
+    let report = w.pass().await;
+    assert_eq!(report.released.len(), 1, "{report:?}");
+}
+
+#[tokio::test]
+async fn it_fails_when_argo_reports_the_spec_invalid() {
+    let w = World::new().await;
+    let mut r = degraded();
+    set(
+        &mut r,
+        "/status/message",
+        json!("InvalidSpec: the spec is invalid"),
+    );
+    set(
+        &mut r,
+        "/status/conditions",
+        json!([{
+            "type": "InvalidSpec",
+            "status": "True",
+            "reason": "InvalidSpec",
+            "message": "The Rollout \"payments-api\" is invalid: spec.strategy.canary.steps[1].pause.duration: Invalid value"
+        }]),
+    );
+    w.kube.put_rollout(r);
     w.wait();
 
     let report = w.pass().await;
     assert_eq!(report.failed.len(), 1, "{report:?}");
     assert_eq!(
         w.answers()[0].1["reason"],
-        format!("Rollout `{NS}/{NAME}` is Degraded: {DEGRADED_MESSAGE}")
+        format!(
+            "Rollout `{NS}/{NAME}` has an invalid spec: The Rollout \"payments-api\" is invalid: \
+             spec.strategy.canary.steps[1].pause.duration: Invalid value"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_fail_reason_is_cut_to_what_the_gate_api_takes() {
+    let w = World::new().await;
+    let mut r = aborted();
+    set(&mut r, "/status/message", json!("é".repeat(4000)));
+    w.kube.put_rollout(r);
+    w.wait();
+
+    w.pass().await;
+    let reason = w.answers()[0].1["reason"].as_str().unwrap().to_string();
+    assert!(reason.len() <= 1024, "{} bytes", reason.len());
+    assert!(reason.starts_with(&format!("Rollout `{NS}/{NAME}` was aborted: é")));
+}
+
+#[tokio::test]
+async fn a_selector_of_expressions_only_finds_the_stable_replica_set_by_its_hash() {
+    let w = World::new().await;
+    let mut r = healthy_new();
+    set(
+        &mut r,
+        "/spec/selector",
+        json!({ "matchExpressions": [{ "key": "app", "operator": "In", "values": ["payments-api"] }] }),
+    );
+    w.kube.put_rollout(r);
+    w.wait();
+
+    let report = w.pass().await;
+    assert_eq!(report.released.len(), 1, "{report:?}");
+    assert!(
+        w.fb.proxied_paths().iter().any(|p| p
+            == "/apis/apps/v1/namespaces/payments/replicasets?labelSelector=rollouts-pod-template-hash%3D7c9e1a5b4d"),
+        "{:?}",
+        w.fb.proxied_paths()
     );
 }
 
@@ -225,6 +303,13 @@ async fn inputs_that_name_no_rollout_fail_at_once_without_a_read() {
         "`namespace` \"..\" is not a Kubernetes namespace name"
     );
     assert!(w.fb.proxied_paths().is_empty());
+
+    // A long input is repeated only in part.
+    let w = World::new().await;
+    w.wait_with(json!({ "namespace": NS, "rollout": "X".repeat(100_000), "image": IMAGE }));
+    w.pass().await;
+    let reason = w.answers()[0].1["reason"].as_str().unwrap().to_string();
+    assert!(reason.len() < 200, "{reason}");
 }
 
 #[tokio::test]
@@ -244,6 +329,22 @@ async fn an_answer_keeps_a_final_snapshot_of_the_read_that_decided_it() {
     assert_eq!(snap.view.weight, 100);
     assert_eq!(snap.view.analysis_runs.len(), 1, "only its own AnalysisRun");
     assert_eq!(snap.view.analysis_runs[0].metrics.len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_answer_keeps_no_final_snapshot() {
+    let w = World::new().await;
+    w.kube.put_rollout(healthy_new());
+    w.wait();
+    w.fb.lock().release_status.insert(STEP.into(), 409);
+
+    let report = w.pass().await;
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(
+        w.snapshots.get(&wait_key(RUN, STEP, ATTEMPT)),
+        None,
+        "the wait is still open: the page reads the Rollout live"
+    );
 }
 
 #[tokio::test]
