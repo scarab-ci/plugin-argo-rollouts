@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use scarab_plugin_argo_rollouts::broker::Broker;
+use scarab_plugin_argo_rollouts::config::Namespaces;
 use scarab_plugin_argo_rollouts::gate::{resolve_pass, GateApi, PassReport};
 use scarab_plugin_argo_rollouts::snapshots::Snapshots;
 use scarab_plugin_argo_rollouts::ui::{router, UiState, FRAME_CONTEXT_HEADER};
@@ -37,15 +38,23 @@ pub struct World {
 
 impl World {
     pub async fn new() -> Self {
+        Self::with_namespaces(Namespaces::any()).await
+    }
+
+    /// A plugin installed with `ALLOWED_NAMESPACES` read as `namespaces`.
+    pub async fn with_namespaces(namespaces: Namespaces) -> Self {
         let kube = FakeKube::new();
         kube.put_replica_sets(fixture("replicasets.json"));
         kube.put_analysis_runs(fixture("analysisruns.json"));
         let (base, fb) = FakeBroker::start(&kube).await;
         let timeout = Duration::from_secs(5);
         let broker = Broker::new(&base, token_file("broker", "broker-token-1"), timeout).unwrap();
-        let api = GateApi::new(&base, token_file("api", "api-token-1"), timeout).unwrap();
+        let api = GateApi::new(&base, token_file("api", "api-token-1"), timeout)
+            .unwrap()
+            .with_namespaces(namespaces.clone());
         let snapshots = Snapshots::in_memory();
-        let ui = UiState::new(broker.clone(), snapshots.clone(), Some(DASHBOARD.into()));
+        let ui = UiState::new(broker.clone(), snapshots.clone(), Some(DASHBOARD.into()))
+            .with_namespaces(namespaces);
         Self {
             kube,
             fb,

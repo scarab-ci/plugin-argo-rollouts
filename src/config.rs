@@ -4,11 +4,14 @@
 //! re-aim them: `SCARAB_BROKER_URL` and `SCARAB_BROKER_TOKEN_FILE` always;
 //! `SCARAB_API_TOKEN_FILE` for an installation that resolves gates (with it,
 //! the plugin answers its `wait-rollout` gates); `SCARAB_ENDPOINT_PORT` for
-//! one that serves HTTP (its page). The one config key an admin may set is
-//! `ROLLOUTS_DASHBOARD_URL`.
+//! one that serves HTTP (its page). The config keys an admin may set are
+//! `ROLLOUTS_DASHBOARD_URL` and `ALLOWED_NAMESPACES`.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
+
+use crate::kube::is_object_name;
 
 /// Where the kubelet projects the broker token, if the env does not say.
 pub const DEFAULT_TOKEN_FILE: &str = "/var/run/secrets/scarab/broker/token";
@@ -25,6 +28,53 @@ pub const DEFAULT_DATA_DIR: &str = "/data";
 pub const ENV_ENDPOINT_PORT: &str = "SCARAB_ENDPOINT_PORT";
 /// The config key naming the Argo Rollouts dashboard's base URL.
 pub const ENV_DASHBOARD_URL: &str = "ROLLOUTS_DASHBOARD_URL";
+/// The config key listing the namespaces the gate and the page may read.
+pub const ENV_ALLOWED_NAMESPACES: &str = "ALLOWED_NAMESPACES";
+
+/// The namespaces whose Rollouts the gate and the page may read
+/// (`ALLOWED_NAMESPACES`): every namespace the cluster token can read when
+/// unset. A wait or a page naming another namespace is refused before any
+/// read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Namespaces(Option<BTreeSet<String>>);
+
+impl Namespaces {
+    /// Every namespace the cluster token can read.
+    pub fn any() -> Self {
+        Self(None)
+    }
+
+    /// Only `names`.
+    pub fn only<S: Into<String>>(names: impl IntoIterator<Item = S>) -> Self {
+        Self(Some(names.into_iter().map(Into::into).collect()))
+    }
+
+    /// A comma-separated list of namespace names. A list that names none
+    /// (`,`) is refused, so a value set by mistake never allows every
+    /// namespace.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let mut names = BTreeSet::new();
+        for name in raw.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            if !is_object_name(name) {
+                return Err(format!(
+                    "{ENV_ALLOWED_NAMESPACES}: {name:?} is not a namespace name"
+                ));
+            }
+            names.insert(name.to_string());
+        }
+        if names.is_empty() {
+            return Err(format!("{ENV_ALLOWED_NAMESPACES} names no namespace"));
+        }
+        Ok(Self(Some(names)))
+    }
+
+    /// May a Rollout in `namespace` be read?
+    pub fn allows(&self, namespace: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|names| names.contains(namespace))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -47,6 +97,8 @@ pub struct Config {
     pub dashboard_url: Option<String>,
     /// Where snapshots are written; `None`: memory only.
     pub data_dir: Option<PathBuf>,
+    /// The namespaces the gate and the page may read.
+    pub namespaces: Namespaces,
 }
 
 impl Config {
@@ -62,6 +114,7 @@ impl Config {
             ui_port: DEFAULT_UI_PORT,
             dashboard_url: None,
             data_dir: None,
+            namespaces: Namespaces::any(),
         }
     }
 
@@ -105,6 +158,9 @@ impl Config {
             }
             cfg.dashboard_url = Some(url.trim_end_matches('/').to_string());
         }
+        if let Some(list) = set(ENV_ALLOWED_NAMESPACES) {
+            cfg.namespaces = Namespaces::parse(&list)?;
+        }
         Ok(cfg)
     }
 }
@@ -138,6 +194,23 @@ mod tests {
         assert_eq!(cfg.api_token_file, None);
         assert_eq!(cfg.ui_port, DEFAULT_UI_PORT);
         assert_eq!(cfg.dashboard_url, None);
+        assert_eq!(cfg.namespaces, Namespaces::any());
+        assert!(cfg.namespaces.allows("anything"));
+    }
+
+    #[test]
+    fn allowed_namespaces_is_a_list_of_namespace_names() {
+        let cfg = Config::from_lookup(env(&[
+            ("SCARAB_BROKER_URL", "http://10.0.0.1:8090"),
+            ("ALLOWED_NAMESPACES", " payments, checkout ,"),
+        ]))
+        .unwrap();
+        assert_eq!(cfg.namespaces, Namespaces::only(["checkout", "payments"]));
+        assert!(cfg.namespaces.allows("payments"));
+        assert!(!cfg.namespaces.allows("kube-system"));
+        for bad in [",", " , ", "payments,Kube-System", "a/b"] {
+            assert!(Namespaces::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

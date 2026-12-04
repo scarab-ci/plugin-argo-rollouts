@@ -6,6 +6,7 @@ mod support;
 
 use serde_json::json;
 
+use scarab_plugin_argo_rollouts::config::Namespaces;
 use scarab_plugin_argo_rollouts::snapshots::wait_key;
 use support::fake_kube::set;
 use support::world::*;
@@ -329,6 +330,21 @@ async fn an_answer_keeps_a_final_snapshot_of_the_read_that_decided_it() {
     assert_eq!(snap.view.weight, 100);
     assert_eq!(snap.view.analysis_runs.len(), 1, "only its own AnalysisRun");
     assert_eq!(snap.view.analysis_runs[0].metrics.len(), 2);
+}
+
+#[tokio::test]
+async fn a_wait_outside_allowed_namespaces_fails_without_a_read() {
+    let w = World::with_namespaces(Namespaces::only(["checkout"])).await;
+    w.kube.put_rollout(healthy_new());
+    w.wait();
+
+    let report = w.pass().await;
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert_eq!(
+        w.answers()[0].1["reason"],
+        format!("`namespace` `{NS}` is not in this installation's ALLOWED_NAMESPACES")
+    );
+    assert!(w.fb.proxied_paths().is_empty());
 }
 
 #[tokio::test]

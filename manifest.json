@@ -43,7 +43,8 @@
     }
   ],
   "config_keys": [
-    "ROLLOUTS_DASHBOARD_URL"
+    "ROLLOUTS_DASHBOARD_URL",
+    "ALLOWED_NAMESPACES"
   ],
   "gates": {
     "wait-rollout": {
