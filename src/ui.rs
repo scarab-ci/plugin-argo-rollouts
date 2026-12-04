@@ -168,8 +168,38 @@ pub struct FrameGateOut {
 /// its result (stamped when the read ended) answers for
 /// [`LIVE_CACHE_TTL`] after.
 type LiveRead = Arc<tokio::sync::OnceCell<(Instant, Result<RolloutView, String>)>>;
-/// Live reads by namespace, Rollout and image.
-type LiveCache = Arc<Mutex<HashMap<(String, String, String), LiveRead>>>;
+/// A live read's key: namespace, Rollout and image.
+type LiveKey = (String, String, String);
+/// Live reads by [`LiveKey`].
+type LiveCache = Arc<Mutex<HashMap<LiveKey, LiveRead>>>;
+
+/// One viewer's hold on a live read. Dropped with the read not done (the
+/// viewer went away and its read was cancelled) and with no other viewer
+/// waiting on it, it removes the read from the cache, so a cancelled read
+/// never stays there.
+struct LiveHold<'a> {
+    live: &'a LiveCache,
+    key: LiveKey,
+    read: LiveRead,
+}
+
+impl Drop for LiveHold<'_> {
+    fn drop(&mut self) {
+        if self.read.initialized() {
+            return;
+        }
+        let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+        // Holds are taken under this lock, so the count cannot grow while it
+        // is held: 2 is the cache's and this one's.
+        let only_this = live
+            .get(&self.key)
+            .is_some_and(|r| Arc::ptr_eq(r, &self.read))
+            && Arc::strong_count(&self.read) == 2;
+        if only_this {
+            live.remove(&self.key);
+        }
+    }
+}
 
 /// What the page's handlers share. Cheap to clone.
 #[derive(Clone)]
@@ -208,16 +238,22 @@ impl UiState {
             inputs.rollout.clone(),
             inputs.image.clone(),
         );
-        let read: LiveRead = {
+        let hold = {
             let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
             // A read still running is kept; an ended one for its TTL.
             live.retain(|_, read| {
                 read.get()
                     .is_none_or(|(ended, _)| ended.elapsed() < LIVE_CACHE_TTL)
             });
-            live.entry(key).or_default().clone()
+            let read = live.entry(key.clone()).or_default().clone();
+            LiveHold {
+                live: &self.live,
+                key,
+                read,
+            }
         };
-        let (_, view) = read
+        let (_, view) = hold
+            .read
             .get_or_init(|| async {
                 let view = self.read_view(inputs).await;
                 (Instant::now(), view)
@@ -445,4 +481,44 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
         }
     };
     Json(answer).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hold<'a>(live: &'a LiveCache, key: &LiveKey) -> LiveHold<'a> {
+        let read = live.lock().unwrap().entry(key.clone()).or_default().clone();
+        LiveHold {
+            live,
+            key: key.clone(),
+            read,
+        }
+    }
+
+    #[test]
+    fn a_read_cancelled_by_its_last_viewer_leaves_the_cache() {
+        let live: LiveCache = Arc::default();
+        let key: LiveKey = ("payments".into(), "web".into(), "web:1".into());
+        let first = hold(&live, &key);
+        let second = hold(&live, &key);
+        drop(first);
+        assert!(
+            live.lock().unwrap().contains_key(&key),
+            "another viewer waits on it"
+        );
+        drop(second);
+        assert!(!live.lock().unwrap().contains_key(&key));
+
+        let done = hold(&live, &key);
+        assert!(done
+            .read
+            .set((Instant::now(), Err("unreadable".into())))
+            .is_ok());
+        drop(done);
+        assert!(
+            live.lock().unwrap().contains_key(&key),
+            "a done read stays for its TTL"
+        );
+    }
 }
