@@ -126,9 +126,18 @@
       cache: 'no-store'
     }).then(function (res) {
       if (res.status === 401) {
-        state.needToken = true;
-        tokenRefused();
-        return null;
+        // Only Scarab's own refusal (code plugin_frame_session) asks the page
+        // for a new token; any other 401 is shown as an error.
+        return res.json().then(function (b) { return b && b.code; }, function () { return null; }).then(function (code) {
+          if (code !== 'plugin_frame_session') {
+            var err = new Error('HTTP 401');
+            err.status = 401;
+            throw err;
+          }
+          state.needToken = true;
+          tokenRefused();
+          return null;
+        });
       }
       return res.json().then(function (body) {
         if (!res.ok) {
