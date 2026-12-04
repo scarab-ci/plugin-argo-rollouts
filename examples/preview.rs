@@ -7,8 +7,9 @@
 //!   mounts the frame as Scarab's Run page does (a sandboxed iframe, the
 //!   `scarab-frame/1` bridge, the Mono palette's theme tokens), with a
 //!   switch for the Rollout's state and the theme;
-//! - `/v1/plugin-frames/preview/{step.html,app.js,style.css}`: the page's
-//!   files, with the Content-Security-Policy core sets on a frame;
+//! - `/v1/plugin-frames/preview/{step.html,app.js,style.css}` and
+//!   `/v1/plugin-frames/preview/fonts/…`: the page's files, with the
+//!   Content-Security-Policy core sets on a frame;
 //! - `/v1/plugin-frames/preview/api/data`: what the plugin's
 //!   `/ui/api/data` answers, built by the plugin's own view code from the
 //!   fixtures under `tests/fixtures/kube/`. The parent's token names the
@@ -24,7 +25,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use scarab_plugin_argo_rollouts::kube::{decode, AnalysisRun, ReplicaSet, Rollout};
-use scarab_plugin_argo_rollouts::ui::{DataAnswer, FrameGateOut};
+use scarab_plugin_argo_rollouts::ui::{font, DataAnswer, FrameGateOut};
 use scarab_plugin_argo_rollouts::view::rollout_view;
 
 const IMAGE: &str = "ghcr.io/acme/payments-api:9f3c2e1";
@@ -323,6 +324,8 @@ async fn main() {
     let file_base = base.clone();
     let data_base = base.clone();
     let file_origin = origin.clone();
+    let font_base = base.clone();
+    let font_origin = origin.clone();
     let data_origin = origin.clone();
     let app = Router::new()
         .route(
@@ -364,6 +367,21 @@ async fn main() {
                         _ => return StatusCode::NOT_FOUND.into_response(),
                     };
                     (frame_headers(&origin, &base, ty), body).into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/plugin-frames/preview/fonts/{name}",
+            get(move |Path(name): Path<String>| {
+                let base = font_base.clone();
+                let origin = font_origin.clone();
+                async move {
+                    match font(&name) {
+                        Some(body) => {
+                            (frame_headers(&origin, &base, "font/woff2"), body).into_response()
+                        }
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
                 }
             }),
         )

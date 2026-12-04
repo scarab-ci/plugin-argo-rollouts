@@ -2,8 +2,9 @@
 //! point `step_panel`), served on the endpoint port. Core forwards two
 //! kinds of request here:
 //!
-//! - **static files**, `/ui/step.html`, `/ui/app.js`, `/ui/style.css`:
-//!   the same for every viewer and Run, with no context, each with an
+//! - **static files**, `/ui/step.html`, `/ui/app.js`, `/ui/style.css` and
+//!   the fonts under `/ui/fonts/` ([`FONTS`]): the same for every viewer
+//!   and Run, with no context, each with an
 //!   `ETag` (a matching `If-None-Match` is 304). Anyone who knows the
 //!   installation id can read them, so they hold no secret and no data;
 //! - **data**, `/ui/api/data`: core checks the viewer's frame token and
@@ -27,7 +28,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -57,6 +58,31 @@ pub const STEP_PANEL: &str = "step_panel";
 const STEP_HTML: &str = include_str!("../ui/step.html");
 const APP_JS: &str = include_str!("../ui/app.js");
 const STYLE_CSS: &str = include_str!("../ui/style.css");
+
+/// The fonts of Scarab's text styles, served under `/ui/fonts/`: a frame
+/// may load fonts only from its own path, so the page cannot use the web
+/// UI's. The same files the web UI uses (`@fontsource` 5.2.8, latin);
+/// their licence, the SIL Open Font License 1.1, is beside them in
+/// `ui/fonts/`.
+pub const FONTS: [(&str, &[u8]); 3] = [
+    (
+        "inter-latin-400-normal.woff2",
+        include_bytes!("../ui/fonts/inter-latin-400-normal.woff2"),
+    ),
+    (
+        "inter-latin-600-normal.woff2",
+        include_bytes!("../ui/fonts/inter-latin-600-normal.woff2"),
+    ),
+    (
+        "jetbrains-mono-latin-500-normal.woff2",
+        include_bytes!("../ui/fonts/jetbrains-mono-latin-500-normal.woff2"),
+    ),
+];
+
+/// The bytes of font `name` of [`FONTS`].
+pub fn font(name: &str) -> Option<&'static [u8]> {
+    FONTS.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
+}
 
 /// The context core sends with a data request. Fields this plugin does not
 /// read are ignored, so core may add some under the same `v`.
@@ -249,6 +275,7 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/step.html", get(step_html))
         .route("/ui/app.js", get(app_js))
         .route("/ui/style.css", get(style_css))
+        .route("/ui/fonts/{name}", get(font_file))
         .route("/ui/api/data", get(data))
         .fallback(|| async { problem(StatusCode::NOT_FOUND, "not found") })
         .with_state(state)
@@ -256,9 +283,9 @@ pub fn router(state: UiState) -> Router {
 
 /// A strong ETag of `body`: FNV-1a, 64 bits. It only tells one build's
 /// file from another's.
-fn etag(body: &str) -> String {
+fn etag(body: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in body.bytes() {
+    for &b in body {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
@@ -266,7 +293,7 @@ fn etag(body: &str) -> String {
 }
 
 /// A static file with its ETag: 304 when `If-None-Match` names it.
-fn file(headers: &HeaderMap, content_type: &'static str, body: &'static str) -> Response {
+fn file(headers: &HeaderMap, content_type: &'static str, body: &'static [u8]) -> Response {
     let tag = etag(body);
     let fresh = headers
         .get(header::IF_NONE_MATCH)
@@ -287,15 +314,26 @@ fn file(headers: &HeaderMap, content_type: &'static str, body: &'static str) -> 
 }
 
 async fn step_html(headers: HeaderMap) -> Response {
-    file(&headers, "text/html; charset=utf-8", STEP_HTML)
+    file(&headers, "text/html; charset=utf-8", STEP_HTML.as_bytes())
 }
 
 async fn app_js(headers: HeaderMap) -> Response {
-    file(&headers, "text/javascript; charset=utf-8", APP_JS)
+    file(
+        &headers,
+        "text/javascript; charset=utf-8",
+        APP_JS.as_bytes(),
+    )
 }
 
 async fn style_css(headers: HeaderMap) -> Response {
-    file(&headers, "text/css; charset=utf-8", STYLE_CSS)
+    file(&headers, "text/css; charset=utf-8", STYLE_CSS.as_bytes())
+}
+
+async fn font_file(Path(name): Path<String>, headers: HeaderMap) -> Response {
+    match font(&name) {
+        Some(body) => file(&headers, "font/woff2", body),
+        None => problem(StatusCode::NOT_FOUND, "not found"),
+    }
 }
 
 /// A JSON error: core passes back only the content types it allows, and
