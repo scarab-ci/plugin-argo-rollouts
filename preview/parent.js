@@ -66,6 +66,10 @@
   control('theme', null, mode);
   control('width', null, width);
 
+  // The link slots an org admin has bound, by name, with their addresses.
+  // The frame learns only the names.
+  var LINKS = { dashboard: 'https://rollouts.example.com' };
+
   var frame = document.getElementById('frame');
   function context() {
     frame.contentWindow.postMessage({
@@ -77,7 +81,8 @@
         theme: { mode: mode, palette: 'mono', tokens: tokens },
         // The preview server reads the state from the token.
         token: 'preview-' + state,
-        token_expires_at: Date.now() + 10 * 60 * 1000
+        token_expires_at: Date.now() + 10 * 60 * 1000,
+        links: Object.keys(LINKS)
       }
     }, '*');
   }
@@ -89,7 +94,10 @@
     if (m.type === 'scarab:resize' && typeof m.height === 'number') {
       frame.style.height = Math.max(80, Math.min(1200, Math.round(m.height))) + 'px';
     }
-    if (m.type === 'scarab:open-link') console.log('open-link (the preview opens nothing):', m.url);
+    if (m.type === 'scarab:open-link') {
+      var base = Object.prototype.hasOwnProperty.call(LINKS, m.link) ? LINKS[m.link] : null;
+      console.log('open-link (the preview opens nothing):', base ? base + m.path : 'unbound link ' + m.link);
+    }
     // Scarab mints a new token and sends it in a new context; the preview's
     // tokens never run out, so it sends the same one again.
     if (m.type === 'scarab:token-refused') {

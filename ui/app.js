@@ -4,7 +4,8 @@
 //
 // - On start it sends scarab:ready to the parent. The parent answers with
 //   scarab:context: the theme tokens (applied as CSS custom properties on
-//   :root), the step's gate state and the token the data call needs.
+//   :root), the step's gate state, the token the data call needs, and
+//   `links`, the names of the link slots an org admin has bound.
 // - It calls api/data with that token. While the gate is open it calls
 //   again every 5 s; once the gate has ended the plugin answers the
 //   snapshot it kept, and the page stops calling. A call for an ended gate
@@ -17,12 +18,16 @@
 //   Any other failure shows "plugin unreachable" over the last data.
 // - The gate states it reads are open, passed, failed, expired and
 //   cancelled; any other is shown as ended, in neutral words.
-// - It reports its height (scarab:resize) and asks the parent to open the
-//   Argo Rollouts dashboard (scarab:open-link); it opens nothing itself.
+// - It reports its height (scarab:resize). When `dashboard` is among the
+//   bound links it shows "Open in Argo Rollouts", which asks the parent to
+//   open the Rollout's path under the address the admin set
+//   ({type:'scarab:open-link', v:1, link:'dashboard', path}); it never sees
+//   that address and opens nothing itself.
 (function () {
   'use strict';
 
   var POLL_MS = 5000;
+  var DASHBOARD = 'dashboard'; // the manifest's link slot for the dashboard
   var RETRY_MAX_MS = 60000;
   var REFUSED_GAP_MS = 10000;
   var root = document.getElementById('root');
@@ -32,6 +37,7 @@
   var state = {
     token: null,
     ctxGate: null,      // the gate state the last context named
+    links: [],          // the bound link slots the last context named
     data: null,         // the last answer of api/data
     timer: null,
     busy: false,
@@ -66,10 +72,15 @@
     var gate = ctx.step && typeof ctx.step.gate_state === 'string' ? ctx.step.gate_state : null;
     var gateChanged = gate !== null && gate !== state.ctxGate;
     state.ctxGate = gate;
+    var links = Array.isArray(ctx.links) ? ctx.links.filter(function (l) { return typeof l === 'string'; }) : [];
+    var linksChanged = links.join(',') !== state.links.join(',');
+    state.links = links;
     if (!state.token) return;
     if (!hadToken || state.needToken || gateChanged) {
       state.needToken = false;
       load();
+    } else if (linksChanged && state.data) {
+      render();
     }
   }
 
@@ -596,6 +607,13 @@
     cancelled: 'The gate was cancelled.'
   };
 
+  // The Rollout's page in the Argo Rollouts dashboard, as a path under the
+  // dashboard link.
+  function rolloutPath(r) {
+    if (typeof r.namespace !== 'string' || !r.namespace || typeof r.name !== 'string' || !r.name) return null;
+    return '/rollouts/rollout/' + encodeURIComponent(r.namespace) + '/' + encodeURIComponent(r.name);
+  }
+
   function foot(d, r) {
     var f = el('div', 'foot');
     var when;
@@ -614,10 +632,11 @@
       when = d.taken_at ? 'Read at ' + clock(d.taken_at) + '.' : '';
     }
     f.appendChild(el('span', null, when));
-    if (d.dashboard_url) {
+    var path = r && state.links.indexOf(DASHBOARD) !== -1 ? rolloutPath(r) : null;
+    if (path) {
       var b = el('button', 'link', 'Open in Argo Rollouts ↗');
       b.type = 'button';
-      b.addEventListener('click', function () { send({ type: 'scarab:open-link', url: d.dashboard_url }); });
+      b.addEventListener('click', function () { send({ type: 'scarab:open-link', link: DASHBOARD, path: path }); });
       f.appendChild(b);
     }
     if (r && r.weight_from_router === false && r.strategy === 'canary' && !r.aborted && r.weight > 0 && r.weight < 100) {
