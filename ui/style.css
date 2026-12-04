@@ -83,7 +83,7 @@ p { margin: 0; }
 .ticklbl.reached { color: var(--fg); }
 .mark { position: absolute; top: -22px; transform: translateX(-50%); font: 500 11px/1.4 var(--mono); color: var(--quiet); white-space: nowrap; }
 .mark.done { color: var(--second); }
-.mark.cur { color: var(--hold); font-weight: 700; }
+.mark.cur { color: var(--hold); font-weight: 500; }
 .stepline { margin: 0 0 4px; color: var(--second); }
 
 /* blue-green */
