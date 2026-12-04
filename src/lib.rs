@@ -6,8 +6,8 @@
 //! token is the broker's, never this process's.
 //!
 //! - [`gate`]: the `wait-rollout` gate: pass when the Rollout runs the
-//!   image as its stable, Healthy revision; fail when Argo aborts it or
-//!   reports it Degraded.
+//!   image as its stable, Healthy revision; fail when Argo aborts the
+//!   update or reports the spec invalid; wait while it is Degraded.
 //! - [`ui`]: the page Scarab shows below that gate's step, in a sandboxed
 //!   frame: the traffic split with the Rollout's own steps, and its
 //!   analysis checks. Read-only.
