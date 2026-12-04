@@ -27,7 +27,9 @@
   'use strict';
 
   var POLL_MS = 5000;
-  var DASHBOARD = 'dashboard'; // the manifest's link slot for the dashboard
+  // "Open in Argo Rollouts": whether it shows and the path it opens
+  // (links.js, which step.html loads before this file).
+  var linkRule = self.rolloutsLinks;
   var RETRY_MAX_MS = 60000;
   var REFUSED_GAP_MS = 10000;
   var root = document.getElementById('root');
@@ -607,13 +609,6 @@
     cancelled: 'The gate was cancelled.'
   };
 
-  // The Rollout's page in the Argo Rollouts dashboard, as a path under the
-  // dashboard link.
-  function rolloutPath(r) {
-    if (typeof r.namespace !== 'string' || !r.namespace || typeof r.name !== 'string' || !r.name) return null;
-    return '/rollouts/rollout/' + encodeURIComponent(r.namespace) + '/' + encodeURIComponent(r.name);
-  }
-
   function foot(d, r) {
     var f = el('div', 'foot');
     var when;
@@ -632,11 +627,11 @@
       when = d.taken_at ? 'Read at ' + clock(d.taken_at) + '.' : '';
     }
     f.appendChild(el('span', null, when));
-    var path = r && state.links.indexOf(DASHBOARD) !== -1 ? rolloutPath(r) : null;
+    var path = linkRule.dashboardPath(state.links, r);
     if (path) {
       var b = el('button', 'link', 'Open in Argo Rollouts ↗');
       b.type = 'button';
-      b.addEventListener('click', function () { send({ type: 'scarab:open-link', link: DASHBOARD, path: path }); });
+      b.addEventListener('click', function () { send({ type: 'scarab:open-link', link: linkRule.DASHBOARD, path: path }); });
       f.appendChild(b);
     }
     if (r && r.weight_from_router === false && r.strategy === 'canary' && !r.aborted && r.weight > 0 && r.weight < 100) {

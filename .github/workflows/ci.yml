@@ -5,7 +5,8 @@
 # `scarab-plugin` git dev-dependency (while Cargo.toml still names a path to
 # a scarab checkout, this workflow cannot resolve it: switch it to the scarab
 # release tag first). `node --check` reads the page's scripts for syntax
-# errors.
+# errors, and `node --test` runs the tests of its "Open in Argo Rollouts"
+# rule.
 name: ci
 
 on:
@@ -38,4 +39,6 @@ jobs:
       - run: cargo test --locked --all-features
       # One file per call: node checks only the first file it is given.
       - run: node --check ui/app.js
+      - run: node --check ui/links.js
       - run: node --check preview/parent.js
+      - run: node --test ui/links.test.mjs

@@ -2,11 +2,11 @@
 //! point `step_panel`), served on the endpoint port. Core forwards two
 //! kinds of request here:
 //!
-//! - **static files**, `/ui/step.html`, `/ui/app.js`, `/ui/style.css` and
-//!   the fonts under `/ui/fonts/` ([`FONTS`]): the same for every viewer
-//!   and Run, with no context, each with an
-//!   `ETag` (a matching `If-None-Match` is 304). Anyone who knows the
-//!   installation id can read them, so they hold no secret and no data;
+//! - **static files**, `/ui/step.html`, `/ui/app.js`, `/ui/links.js`,
+//!   `/ui/style.css` and the fonts under `/ui/fonts/` ([`FONTS`]): the same
+//!   for every viewer and Run, with no context, each with an `ETag` (a
+//!   matching `If-None-Match` is 304). Anyone who knows the installation
+//!   id can read them, so they hold no secret and no data;
 //! - **data**, `/ui/api/data`: core checks the viewer's frame token and
 //!   strips it, then adds the `x-scarab-frame-context` header: base64url
 //!   JSON naming the Run, the step, the attempt and the gate's state and
@@ -57,6 +57,7 @@ pub const STEP_PANEL: &str = "step_panel";
 
 const STEP_HTML: &str = include_str!("../ui/step.html");
 const APP_JS: &str = include_str!("../ui/app.js");
+const LINKS_JS: &str = include_str!("../ui/links.js");
 const STYLE_CSS: &str = include_str!("../ui/style.css");
 
 /// The fonts of Scarab's text styles, served under `/ui/fonts/`: a frame
@@ -296,6 +297,7 @@ pub fn router(state: UiState) -> Router {
     Router::new()
         .route("/ui/step.html", get(step_html))
         .route("/ui/app.js", get(app_js))
+        .route("/ui/links.js", get(links_js))
         .route("/ui/style.css", get(style_css))
         .route("/ui/fonts/{name}", get(font_file))
         .route("/ui/api/data", get(data))
@@ -344,6 +346,14 @@ async fn app_js(headers: HeaderMap) -> Response {
         &headers,
         "text/javascript; charset=utf-8",
         APP_JS.as_bytes(),
+    )
+}
+
+async fn links_js(headers: HeaderMap) -> Response {
+    file(
+        &headers,
+        "text/javascript; charset=utf-8",
+        LINKS_JS.as_bytes(),
     )
 }
 

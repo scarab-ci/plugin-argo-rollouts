@@ -34,16 +34,14 @@ fn the_manifest_is_a_valid_plugin_manifest() {
 
 #[test]
 fn the_manifest_declares_the_dashboard_link_the_page_opens() {
-    // Read as JSON: the page names the slot by this string (`DASHBOARD` in
-    // `ui/app.js`). Its only connection is the cluster's API server, so the
-    // admin's bind form starts empty.
+    // Read as JSON. Its only connection is the cluster's API server, so the
+    // admin's bind form starts empty. That the page names this slot is
+    // checked by `ui/links.test.mjs` (`node --test`).
     let manifest: serde_json::Value =
         serde_json::from_str(include_str!("../manifest.json")).unwrap();
     let links = manifest["links"].as_object().expect("a links map");
     assert_eq!(links.keys().collect::<Vec<_>>(), ["dashboard"]);
     assert!(links["dashboard"].get("prefill_from_connection").is_none());
-    let app_js = include_str!("../ui/app.js");
-    assert!(app_js.contains("var DASHBOARD = 'dashboard';"));
 }
 
 #[test]

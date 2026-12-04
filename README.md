@@ -183,8 +183,8 @@ An org admin installs it like any other plugin:
    Rollouts" button only when it is set, and the button asks Scarab to open
    `<url>/rollouts/rollout/<namespace>/<name>`. It takes the namespace and
    name from its read of the Rollout, so with no read to show (for example
-   an ended gate with no kept view) there is no button. The plugin never
-   sees the address.
+   an ended gate with no kept view) there is no button; nor is there when
+   the namespace or name is `.` or `..`. The plugin never sees the address.
 6. Optionally give the installation a volume (mounted at `/data`) to keep
    snapshots across restarts.
 
@@ -264,11 +264,15 @@ it is asked for, and the connection stops working when the token expires.
 cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
 node --check ui/app.js
+node --check ui/links.js
+node --test ui/links.test.mjs
 docker build -t plugin-argo-rollouts .
 ```
 
 The tests run the plugin against a fake broker and a fake Kubernetes API,
-both in process: no cluster and no network calls. The `scarab-plugin`
+both in process: no cluster and no network calls. `ui/links.js` holds the
+page's "Open in Argo Rollouts" rule (whether the button shows, and its
+path); `node --test` runs its tests, with no browser. The `scarab-plugin`
 dev-dependency (the manifest types and the read-rule matcher Scarab's broker
 uses) points at Scarab's `feat/framed-plugin-ui` branch (Cargo.lock pins
 the commit) until a Scarab release has the manifest's `ui` field; then it is

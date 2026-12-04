@@ -42,6 +42,7 @@ async fn the_static_files_are_served_with_their_types_and_load_nothing_from_else
     for (path, ty) in [
         ("/ui/step.html", "text/html; charset=utf-8"),
         ("/ui/app.js", "text/javascript; charset=utf-8"),
+        ("/ui/links.js", "text/javascript; charset=utf-8"),
         ("/ui/style.css", "text/css; charset=utf-8"),
     ] {
         let (status, content_type, body) = get(&w, path).await;
@@ -60,7 +61,8 @@ async fn the_static_files_are_served_with_their_types_and_load_nothing_from_else
     let (_, _, html) = get(&w, "/ui/step.html").await;
     // Scripts only by `src`, relative to the frame's own base; no handler
     // attributes; no `/ui/` path (the frame is served under core's path).
-    assert_eq!(html.matches("<script").count(), 1);
+    assert_eq!(html.matches("<script").count(), 2);
+    assert!(html.contains(r#"<script src="links.js" defer></script>"#));
     assert!(html.contains(r#"<script src="app.js" defer></script>"#));
     assert!(html.contains(r#"href="style.css""#));
     assert!(!html.contains(" on"), "no inline event handlers");
