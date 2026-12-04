@@ -90,6 +90,15 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
     let mut run = fixture("analysisruns")["items"][0].clone();
     let mut sets = fixture("replicasets")["items"].as_array().unwrap().clone();
     sets.truncate(3); // the fourth is another Rollout's
+
+    // Revision 13 is the same template in every state: the `api` image and
+    // the `migrate` init container, as revision 14 has them. Only its Pod
+    // counts change with the state (a canary's Pod comes out of its 5).
+    set(
+        &mut sets[0],
+        "/spec/template/spec/initContainers",
+        json!([{ "name": "migrate", "image": "ghcr.io/acme/payments-migrate:b81d0a2" }]),
+    );
     let all_ok = |run: &mut Value| {
         set(run, "/status/phase", json!("Successful"));
         set(run, "/status/metricResults/0/phase", json!("Successful"));
@@ -125,6 +134,9 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
             set(&mut r, "/status/message", json!(DEGRADED_MESSAGE));
             set(&mut r, "/status/readyReplicas", json!(4));
             set(&mut r, "/status/availableReplicas", json!(4));
+            // The canary's Pod never became ready.
+            set(&mut sets[1], "/status/readyReplicas", json!(0));
+            set(&mut sets[1], "/status/availableReplicas", json!(0));
         }
         "waiting" => {
             set(
@@ -147,13 +159,8 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
             set(&mut r, "/status/currentPodHash", json!("5d7f9c8b6f"));
             set(&mut r, "/status/currentStepIndex", json!(8));
             set(&mut r, "/status/canary", json!({}));
-            // Revision 13's ReplicaSet runs the template above: both its
-            // images, and all 5 Pods of the Healthy Rollout.
-            set(
-                &mut sets[0],
-                "/spec/template/spec/initContainers",
-                json!([{ "name": "migrate", "image": "ghcr.io/acme/payments-migrate:b81d0a2" }]),
-            );
+            // Revision 13's ReplicaSet runs the template above, and all 5
+            // Pods of the Healthy Rollout.
             set(&mut sets[0], "/status/replicas", json!(5));
             set(&mut sets[0], "/status/readyReplicas", json!(5));
             set(&mut sets[0], "/status/availableReplicas", json!(5));
@@ -195,6 +202,10 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
                 "/status/pauseConditions",
                 json!([{ "reason": "BlueGreenPause", "startTime": "2026-12-04T09:58:00Z" }]),
             );
+            // The active revision runs all 5 Pods, the preview its own 5.
+            set(&mut sets[0], "/status/replicas", json!(5));
+            set(&mut sets[0], "/status/readyReplicas", json!(5));
+            set(&mut sets[0], "/status/availableReplicas", json!(5));
             set(&mut sets[1], "/status/replicas", json!(5));
             set(&mut sets[1], "/status/readyReplicas", json!(5));
             return (r, Vec::new(), sets);
@@ -236,6 +247,10 @@ fn objects(state: &str) -> (Value, Vec<Value>, Vec<Value>) {
                 "/status/metricResults/1/phase",
                 json!("Successful"),
             );
+            // The abort scales the canary down and revision 13 back to 5.
+            set(&mut sets[0], "/status/replicas", json!(5));
+            set(&mut sets[0], "/status/readyReplicas", json!(5));
+            set(&mut sets[0], "/status/availableReplicas", json!(5));
             set(&mut sets[1], "/status/replicas", json!(0));
             set(&mut sets[1], "/status/readyReplicas", json!(0));
         }
