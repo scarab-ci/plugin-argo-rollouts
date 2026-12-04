@@ -61,7 +61,11 @@ fn long_text(s: &str) -> String {
 
 /// At most [`MAX_ITEMS`] of `items`, each cut with `cut`.
 fn short_list(items: &[String], cut: fn(&str) -> String) -> Vec<String> {
-    items.iter().take(MAX_ITEMS).map(|i| cut(i)).collect()
+    items
+        .iter()
+        .take(MAX_ITEMS)
+        .map(|i| cut(i.as_str()))
+        .collect()
 }
 
 /// One canary step of `spec.strategy.canary.steps`.
@@ -106,7 +110,7 @@ impl Step {
         }
         let name = raw
             .as_object()
-            .and_then(|o| o.keys().next().map(|k| text(k)))
+            .and_then(|o| o.keys().next().map(|k| text(k.as_str())))
             .unwrap_or_else(|| "step".into());
         Step::Other { name }
     }
@@ -444,7 +448,11 @@ pub fn analysis_run_view(run: &AnalysisRun) -> AnalysisRunView {
         .collect();
     AnalysisRunView {
         name: text(&run.metadata.name),
-        kind: run.metadata.labels.get(ROLLOUT_TYPE_LABEL).map(|k| text(k)),
+        kind: run
+            .metadata
+            .labels
+            .get(ROLLOUT_TYPE_LABEL)
+            .map(|k| text(k.as_str())),
         step_index: run
             .metadata
             .labels

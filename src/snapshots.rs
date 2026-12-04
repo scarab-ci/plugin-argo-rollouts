@@ -8,9 +8,9 @@
 //! - while the gate waits, every live read the page makes replaces it, so
 //!   a gate that ends some other way (it expires, a person rejects it, the
 //!   plugin restarts) still has the last view the page showed;
-//! - when the plugin answers the gate, it stores the view built from the
-//!   same read that decided the answer, marked `final`, before it sends the
-//!   answer. A final snapshot is never replaced.
+//! - when the plugin answers the gate, it builds the view from the same
+//!   read that decided the answer, and stores it marked `final` once the
+//!   gate API accepts the answer. A final snapshot is never replaced.
 //!
 //! Snapshots live in memory (at most [`MAX_IN_MEMORY`]) and, when the
 //! installation has a volume at `/data`, on disk under `snapshots/`, one
