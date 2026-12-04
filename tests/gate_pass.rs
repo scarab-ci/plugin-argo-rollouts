@@ -323,8 +323,10 @@ async fn an_answer_keeps_a_final_snapshot_of_the_read_that_decided_it() {
     let snap = w
         .snapshots
         .get(&wait_key(RUN, STEP, ATTEMPT))
+        .await
         .expect("a snapshot for the wait");
     assert!(snap.is_final);
+    assert!(!snap.provisional, "the answer was accepted");
     assert_eq!(snap.outcome.as_deref(), Some("passed"));
     assert_eq!(snap.view.revision.as_deref(), Some("14"));
     assert_eq!(snap.view.weight, 100);
@@ -357,9 +359,30 @@ async fn a_refused_answer_keeps_no_final_snapshot() {
     let report = w.pass().await;
     assert_eq!(report.errors.len(), 1, "{report:?}");
     assert_eq!(
-        w.snapshots.get(&wait_key(RUN, STEP, ATTEMPT)),
+        w.snapshots.get(&wait_key(RUN, STEP, ATTEMPT)).await,
         None,
         "the wait is still open: the page reads the Rollout live"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_answer_puts_back_the_view_the_page_kept() {
+    let w = World::new().await;
+    w.kube.put_rollout(canary());
+    w.wait();
+    let (_, body) = w.data(Some(&context("open"))).await;
+    assert_eq!(body["source"], "live", "{body}");
+    let key = wait_key(RUN, STEP, ATTEMPT);
+    let read = w.snapshots.get(&key).await.expect("the page's read");
+
+    w.kube.put_rollout(healthy_new());
+    w.fb.lock().release_status.insert(STEP.into(), 409);
+    let report = w.pass().await;
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(
+        w.snapshots.get(&key).await,
+        Some(read),
+        "neither the refused answer's view nor nothing"
     );
 }
 

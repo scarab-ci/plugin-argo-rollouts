@@ -383,15 +383,19 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
         match state.live_view(&inputs).await {
             Ok(view) => {
                 let taken_at = now_ms();
-                state.snapshots.put(
-                    std::slice::from_ref(&key),
-                    &Snapshot {
-                        taken_at,
-                        is_final: false,
-                        outcome: None,
-                        view: view.clone(),
-                    },
-                );
+                state
+                    .snapshots
+                    .put(
+                        std::slice::from_ref(&key),
+                        &Snapshot {
+                            taken_at,
+                            is_final: false,
+                            provisional: false,
+                            outcome: None,
+                            view: view.clone(),
+                        },
+                    )
+                    .await;
                 DataAnswer {
                     source: "live".into(),
                     gate: gate_out,
@@ -404,7 +408,7 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
             }
             // The last view the page showed, with why it is not current.
             Err(e) => {
-                let last = state.snapshots.get(&key);
+                let last = state.snapshots.get(&key).await;
                 DataAnswer {
                     source: "live".into(),
                     gate: gate_out,
@@ -417,7 +421,7 @@ async fn data(State(state): State<UiState>, headers: HeaderMap) -> Response {
             }
         }
     } else {
-        match state.snapshots.get(&key) {
+        match state.snapshots.get(&key).await {
             Some(s) => DataAnswer {
                 source: "snapshot".into(),
                 gate: gate_out,
