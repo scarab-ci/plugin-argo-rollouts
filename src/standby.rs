@@ -86,8 +86,7 @@ pub async fn run(cfg: Config, mut stop: watch::Receiver<bool>) -> Result<(), Str
         .transpose()?;
     let snapshots = Snapshots::open(cfg.data_dir.as_deref()).await;
     let ui = tokio::spawn(serve_ui(
-        UiState::new(broker.clone(), snapshots.clone())
-            .with_namespaces(cfg.namespaces.clone()),
+        UiState::new(broker.clone(), snapshots.clone()).with_namespaces(cfg.namespaces.clone()),
         cfg.ui_port,
         stop.clone(),
     ));

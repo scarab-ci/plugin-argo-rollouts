@@ -59,8 +59,7 @@ impl World {
             .with_namespaces(namespaces.clone())
             .with_clock(Arc::new(move || start + *clock_elapsed.lock().unwrap()));
         let snapshots = Snapshots::in_memory();
-        let ui = UiState::new(broker.clone(), snapshots.clone())
-            .with_namespaces(namespaces);
+        let ui = UiState::new(broker.clone(), snapshots.clone()).with_namespaces(namespaces);
         Self {
             kube,
             fb,
