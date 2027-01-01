@@ -258,6 +258,60 @@ kubectl -n scarab get secret scarab-rollouts-reader -o jsonpath='{.data.token}' 
 `kubectl create token` works too, but the API server may cap the duration
 it is asked for, and the connection stops working when the token expires.
 
+## Verify a release
+
+The image of a release is signed with
+[cosign](https://docs.sigstore.dev/cosign/), and has a build provenance (which
+workflow built it, from which commit) and an SBOM for each platform. They help
+you check that what you install is what this repository built. They do not say
+that it has no bugs.
+
+Releases up to `v0.1.1` have none of this, and the commands below fail on them.
+
+There is no public key to fetch. The signature's certificate names the workflow
+file and the tag it ran for, and GitHub vouches for both:
+
+| | |
+|---|---|
+| Identity | `https://github.com/scarab-ci/plugin-argo-rollouts/.github/workflows/image.yml@refs/tags/v<version>` |
+| Issuer | `https://token.actions.githubusercontent.com` |
+
+Use cosign 3.1.7 or later:
+
+```sh
+VERSION=X.Y.Z
+DIGEST=$(docker buildx imagetools inspect "ghcr.io/scarab-ci/plugin-argo-rollouts:$VERSION" --format '{{.Manifest.Digest}}')
+
+cosign verify "ghcr.io/scarab-ci/plugin-argo-rollouts@$DIGEST" \
+  --certificate-identity "https://github.com/scarab-ci/plugin-argo-rollouts/.github/workflows/image.yml@refs/tags/v$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Add `--certificate-github-workflow-sha <commit>`, with the commit you install
+`manifest.json` at, to check that the image was built from the same one. Then
+install the image by the digest you checked.
+
+The provenance and the SBOMs need the [GitHub CLI](https://cli.github.com/),
+signed in:
+
+```sh
+gh attestation verify "oci://ghcr.io/scarab-ci/plugin-argo-rollouts@$DIGEST" \
+  --repo scarab-ci/plugin-argo-rollouts \
+  --cert-identity "https://github.com/scarab-ci/plugin-argo-rollouts/.github/workflows/image.yml@refs/tags/v$VERSION"
+```
+
+Add `--predicate-type https://cyclonedx.org/bom` to check the SBOMs instead, and
+`--format json` to get their text.
+
+Images of main (`edge`, `sha-<commit>`) are signed too, with `@refs/heads/main`
+at the end of the identity. A release is built again from the same commit, so its
+digest is not the one of `sha-<commit>`. `sha-<commit>` is set before the image
+is signed, and stays when the signing fails. `candidate-v<version>` is a
+release's image before its scan: do not install it.
+
+A release is scanned for known CVEs before its version tag is set, and the newest
+release every Monday (`.github/workflows/image-scan.yml`).
+
 ## Develop
 
 ```sh
@@ -306,6 +360,13 @@ message `{type, v: 1, …}`:
 
 The gate states the page reads are `open`, `passed`, `failed`, `expired` and
 `cancelled`. It shows any other state as ended, without saying how.
+
+### Release
+
+Tag `v<version>` on `main`. The tag's `image` run builds, scans and signs the
+image, and then tags it `<version>`, `<major>.<minor>` and `latest`. When the
+scan finds a critical CVE with a fix, or a base image past its end of life, the
+run fails and no version tag is set. Fix it on `main` and tag the next version.
 
 ## License
 
