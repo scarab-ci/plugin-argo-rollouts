@@ -51,7 +51,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = { version = "0.22" }
 # Snapshot file names: the SHA-256 of the wait's key, so a name has a
 # fixed length whatever the ids in the key.
-sha2 = { version = "0.10" }
+sha2 = { version = "0.11" }
 
 [dev-dependencies]
 # The tests run the plugin against a fake broker (tests/support/fake_broker.rs)
